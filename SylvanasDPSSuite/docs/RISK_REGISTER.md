@@ -1,0 +1,11 @@
+# Risk Register — SylvanasDPSSuite
+
+| ID | Risk | Likelihood | Impact | Mitigation | Verification |
+|---|---|---|---|---|---|
+| R-01 | **Patch spell/buff ID drift** (Midnight 12.0 -> 12.1.7 -> 12.2 overrides like `Envenom` `32645/196819`, `Crimson Tempest` `121411/1247227`) | High | High | Store candidate ID lists in `spells_rogue.lua` (`{ 1247227, 121411 }`); resolve active ID dynamically via `has_spell` / `is_spell_learned`; surface missing spells in Preflight. | Unit test `test_patch_spell_variants` |
+| R-02 | **Sylvanas build skew** (missing optional `izi_sdk`, `health_prediction`, or `_G.DBM`/`BigWigs`) | Medium | Medium | Wrap all optional probes in `pcall` inside `core/api_adapter.lua`; provide deterministic fallbacks (e.g., HP% fallback when `health_prediction` absent) and report status in Diagnostics. | API contract test `test_missing_api_graceful_degradation` |
+| R-03 | **Aura/cast polling misses sub-50ms events** (no `COMBAT_LOG_EVENT_UNFILTERED`) | Medium | Medium | Combine `core.register_on_spell_cast_callback` with polled aura/cast state in `CombatState` and BW/DBM bar callbacks in `EncounterEngine`. | Replay & encounter tests |
+| R-04 | **SimC condition mismatch in live gameplay** (`raid_event.adds.in`, exact `fight_remains` on dummies) | High | Medium | `APLEngine` explicitly separates live-observable tokens from theoretical SimC tokens, routes encounter-predictable tokens through `EncounterEngine`, and records any unsupported tokens in `telemetry` & Diagnostics. | `test_apl_unsupported_reporting` |
+| R-05 | **False cooldown holds from stale BW/DBM timers** | Medium | Medium | Expire encounter events cleanly (`expires_at`), support `BigWigs_StopBar` / `DBM_TimerStop` cancellation, cap override horizon, and expose toggleable encounter overrides. | `test_encounter_stale_timer_cleanup` |
+| R-06 | **Lua GC / frame-time spikes in large AoE pulls** | Low | Medium | Single-tick snapshot caching, pre-filtered melee/splash target lists, bounded telemetry ring buffers, and explicit 10,000-tick benchmark verification. | `tests/benchmark.lua` |
+| R-07 | **Sandbox I/O failure or corrupted settings file** | Low | Low | Safe `load(text, name, "t", {})` sandbox, schema versioning + migration guards, graceful fallback to default profile. | `test_persistence_corruption_and_migration` |
