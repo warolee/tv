@@ -6,6 +6,43 @@
 
 local M = {}
 
+local function resolve_hook_table(hook)
+  if type(hook) == "function" then
+    return hook()
+  elseif type(hook) == "table" then
+    return hook
+  end
+  return nil
+end
+
+local function build_resource_opts(active_spec, snap, targets, combat_state, cfg)
+  local res_opts = {}
+  local model = active_spec.resource_model
+  if type(model) == "function" then
+    local ok, custom = pcall(model, snap, targets, combat_state, cfg)
+    if ok and type(custom) == "table" then
+      for k, v in pairs(custom) do
+        res_opts[k] = v
+      end
+    end
+  elseif type(model) == "table" then
+    for k, v in pairs(model) do
+      res_opts[k] = v
+    end
+  end
+  if res_opts.active_bleeds == nil then
+    if type(active_spec.count_active_bleeds) == "function" then
+      res_opts.active_bleeds = active_spec.count_active_bleeds(snap, targets, combat_state)
+    else
+      res_opts.active_bleeds = 0
+    end
+  end
+  if res_opts.has_venomous_wounds == nil then
+    res_opts.has_venomous_wounds = active_spec.has_venomous_wounds
+  end
+  return res_opts
+end
+
 function M.new(deps)
   local re = {
     _adapter = deps.adapter,
@@ -19,6 +56,7 @@ function M.new(deps)
     _interrupt = deps.interrupt,
     _predictive = deps.predictive,
     _registry = deps.registry,
+    _last_spec_key = nil,
   }
 
   local function make_idle(reason_code, reason, extra)
@@ -41,6 +79,15 @@ function M.new(deps)
     return rec
   end
 
+  local function apply_spec_hooks(spec_key, hooks)
+    if spec_key ~= re._last_spec_key then
+      re._last_spec_key = spec_key
+      if re._combat_state and type(re._combat_state.set_spec_hooks) == "function" then
+        re._combat_state:set_spec_hooks(hooks)
+      end
+    end
+  end
+
   function re:evaluate(cfg, snap)
     local t0_us = self._adapter:now_us()
     if not snap then
@@ -53,28 +100,28 @@ function M.new(deps)
     local targets = self._target_eval:evaluate(snap, cfg)
     local active_spec = self._registry:resolve(snap.player.class_id, snap.player.spec_id)
     if not active_spec then
+      apply_spec_hooks(nil, nil)
       return make_idle("UNSUPPORTED_SPEC", string.format(
         "No registered module for class_id=%d spec_id=%d", snap.player.class_id, snap.player.spec_id
       ), { targets = targets })
     end
 
+    apply_spec_hooks(active_spec.key, active_spec.combat_state_hooks)
+
     local encounter = self._encounter:evaluate(snap, targets, cfg)
     local movement  = self._movement:evaluate(snap, targets, cfg)
-    local watched   = active_spec.watched_cooldowns and active_spec.watched_cooldowns() or {}
+    local watched   = resolve_hook_table(active_spec.watched_cooldowns) or {}
     local cooldowns = self._cooldown_mgr:evaluate(snap, targets, cfg, watched)
 
-    local active_bleeds = active_spec.count_active_bleeds and active_spec.count_active_bleeds(snap, targets, self._combat_state) or 0
-    local res_pred = self._resource_pred:predict(snap, targets, cfg, {
-      active_bleeds = active_bleeds,
-      has_venomous_wounds = active_spec.has_venomous_wounds,
-    })
+    local res_opts  = build_resource_opts(active_spec, snap, targets, self._combat_state, cfg)
+    local res_pred  = self._resource_pred:predict(snap, targets, cfg, res_opts)
 
-    local sync_pairs = active_spec.cooldown_sync_pairs and active_spec.cooldown_sync_pairs() or nil
+    local sync_pairs = resolve_hook_table(active_spec.cooldown_sync_pairs)
     local prediction = self._predictive:evaluate(snap, targets, res_pred, cooldowns, encounter, cfg, sync_pairs)
 
     -- Interrupt & Defensive checks (highest priority when active in combat)
-    local int_kit = active_spec.interrupt_kit and active_spec.interrupt_kit() or nil
-    local def_kit = active_spec.defensive_kit and active_spec.defensive_kit() or nil
+    local int_kit = resolve_hook_table(active_spec.interrupt_kit)
+    local def_kit = resolve_hook_table(active_spec.defensive_kit)
     local int_rec, int_conflict = self._interrupt:evaluate(snap, targets, cfg, self._combat_state, int_kit)
     local def_rec = self._defensive:evaluate(snap, encounter, cfg, self._combat_state, def_kit)
 
@@ -90,7 +137,7 @@ function M.new(deps)
       encounter = encounter,
       prediction = prediction,
       interrupt_conflict = int_conflict,
-      telemetry_auras = active_spec.telemetry_auras and active_spec.telemetry_auras() or nil,
+      telemetry_auras = resolve_hook_table(active_spec.telemetry_auras),
     }
 
     local rec, spec_diag = active_spec.recommend(ctx)
@@ -119,6 +166,17 @@ function M.new(deps)
       rec = make_idle("NO_VALID_ACTION", "No valid offensive or utility action available")
     end
 
+    if rec.target_name == nil and rec.target ~= nil then
+      if targets.primary and rec.target == targets.primary.unit then
+        rec.target_name = targets.primary.name
+      elseif type(rec.target) == "table" and type(rec.target.get_name) == "function" then
+        local ok_n, name = pcall(rec.target.get_name, rec.target)
+        if ok_n and name ~= nil then
+          rec.target_name = tostring(name)
+        end
+      end
+    end
+
     rec.alternatives_rejected = rejected
     rec.encounter_overrides = encounter.overrides or {}
     if int_conflict then
@@ -127,8 +185,18 @@ function M.new(deps)
     rec.spec_key = active_spec.key
     rec.spec_name = active_spec.spec_name
     rec.hero_tree = spec_diag and spec_diag.hero_tree or "unknown"
+    rec.tier_set = (spec_diag and spec_diag.tier_set) or rec.tier_set
     rec.apl_parity = spec_diag and spec_diag.apl_parity or nil
     rec.unsupported_expressions = (spec_diag and spec_diag.unsupported_expressions) or {}
+    rec.prediction_comparisons = (prediction and prediction.comparisons) or nil
+
+    if self._adapter and type(self._adapter.degraded_capabilities) == "function" then
+      local ok_d, deg = pcall(self._adapter.degraded_capabilities, self._adapter)
+      if ok_d and type(deg) == "table" then
+        rec.degraded_capabilities = deg
+      end
+    end
+
     rec.context_summary = {
       in_combat = snap.in_combat,
       is_aoe = targets.is_aoe,

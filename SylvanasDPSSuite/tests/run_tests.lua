@@ -8,6 +8,7 @@ require("tests/test_core_and_engines")
 require("tests/test_assassination")
 require("tests/test_replay_and_telemetry")
 require("tests/test_audit_regressions")
+require("tests/test_phase2_integration")
 
 local sum = T.summary()
 local bench = require("tests/benchmark").run()

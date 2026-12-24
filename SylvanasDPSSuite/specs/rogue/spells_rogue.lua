@@ -73,13 +73,21 @@ M.DEBUFFS = {
   RUPTURE           = { 1943 },
   CRIMSON_TEMPEST   = { 1247227, 121411 },
   DEATHMARK         = { 360194 },
-  KINGSBANE         = { 385627, 394095 },
+  KINGSBANE         = { 385627, 394095 }, -- 385627 DoT; 394095 stacking lethal-poison damage buff
   SHIV              = { 319504, 400789 },
   DEADLY_POISON     = { 2818 },
   AMPLIFYING_POISON = { 383414 },
   ATROPHIC_POISON   = { 392388 },
-  CAUSTIC_SPATTER   = { 421976 },
+  CAUSTIC_SPATTER   = { 421976 }, -- Talent 421975; applied by Envenom & Kingsbane (limit 1, 20% Nature splash up to 5 targets)
   DEATHSTALKERS_MARK = { 457129 },
+}
+
+-- Verified Midnight 12.0 / 12.1 Class Set passive bonus IDs (simulationcraft/simc midnight)
+M.TIER_SETS = {
+  MID1_2PC = 1264856, -- Rogue Assassination 12.0 Class Set 2pc: Garrote +30% direct/periodic dmg and applies weapon poisons
+  MID1_4PC = 1264857, -- Rogue Assassination 12.0 Class Set 4pc: Garrote Energy cost -10 (45 -> 35); Mutilate/Ambush/FoK +25% vs poisoned targets
+  MID2_2PC = 1296590, -- Rogue Assassination 12.1 Class Set 2pc: Envenom +10% dmg and +3% all dmg during Envenom
+  MID2_4PC = 1296591, -- Rogue Assassination 12.1 Class Set 4pc: Deadly Poison +10% bleed dmg; Amplifying Poison +3%/stack auto-attack dmg; Wound Poison hits twice
 }
 
 M.NAMES = {

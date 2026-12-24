@@ -239,6 +239,14 @@ local function split_comma_args(body)
   return parts
 end
 
+local function parse_target_if(raw)
+  local op, expr = raw:match("^%s*([%a_]+)%s*:%s*(.+)%s*$")
+  if op == "max" or op == "min" or op == "first" then
+    return { op = op, expr_ast = parse_expr(expr), raw = raw }
+  end
+  return { op = op, raw = raw, invalid = true }
+end
+
 function M.parse_apl(lines)
   local lists = {}
   for i = 1, #lines do
@@ -258,6 +266,7 @@ function M.parse_apl(lines)
             local k, v = args[j]:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
             if k then opts[k] = v end
           end
+          local cycle_raw = opts["cycle_targets"]
           lists[list_name][#lists[list_name] + 1] = {
             raw = line,
             action = action_name,
@@ -267,6 +276,8 @@ function M.parse_apl(lines)
             default_ast    = opts["default"] and parse_expr(opts["default"]) or nil,
             var_cond_ast   = opts["condition"] and parse_expr(opts["condition"]) or nil,
             val_else_ast   = opts["value_else"] and parse_expr(opts["value_else"]) or nil,
+            target_if      = opts["target_if"] and parse_target_if(opts["target_if"]) or nil,
+            cycle_targets  = (cycle_raw == "1" or cycle_raw == "true"),
           }
         end
       end
@@ -296,6 +307,40 @@ local function fp_eq(l, r)
   return math.abs(l - r) < 1e-6 * scale
 end
 
+local function clear_map(t)
+  for k in pairs(t) do
+    t[k] = nil
+  end
+end
+
+local function clear_array(t)
+  for i = #t, 1, -1 do
+    t[i] = nil
+  end
+end
+
+local function get_candidate_targets(ctx)
+  if type(ctx.enemies) == "table" and #ctx.enemies > 0 then
+    return ctx.enemies
+  end
+  local t = ctx.targets
+  if type(t) == "table" then
+    if type(t.melee_enemies) == "table" and #t.melee_enemies > 0 then
+      return t.melee_enemies
+    end
+    if type(t.aoe_enemies) == "table" and #t.aoe_enemies > 0 then
+      return t.aoe_enemies
+    end
+    if type(t.enemies) == "table" and #t.enemies > 0 then
+      return t.enemies
+    end
+    if #t > 0 then
+      return t
+    end
+  end
+  return nil
+end
+
 function M.new_evaluator(resolver_fn)
   local ev = {
     _resolver = resolver_fn,
@@ -306,6 +351,15 @@ function M.new_evaluator(resolver_fn)
     _var_tainted = {},
   }
 
+  function ev:reset()
+    clear_map(self._vars)
+    clear_map(self._var_defaults)
+    clear_map(self._var_tainted)
+    clear_map(self._unsupported_set)
+    clear_array(self._unsupported)
+    return self
+  end
+
   function ev:record_unsupported(ident, reason)
     local key = tostring(ident)
     if not self._unsupported_set[key] then
@@ -314,67 +368,75 @@ function M.new_evaluator(resolver_fn)
     end
   end
 
-  --- Returns (numeric_value, is_tainted).
-  function ev:eval_ast(node, ctx)
+  local function eval_node(self, node, ctx)
     if not node then return 1, false end
 
-    if node.kind == "num" then
+    local kind = node.kind
+    if kind == "num" then
       return node.val, false
 
-    elseif node.kind == "parse_error" then
+    elseif kind == "parse_error" then
       self:record_unsupported(tostring(node.val), "parse_error")
       return 0, true
 
-    elseif node.kind == "unsupported" then
+    elseif kind == "unsupported" then
       self:record_unsupported(tostring(node.val), "syntax_token")
       return 0, true
 
-    elseif node.kind == "ident" then
-      local var_name = node.val:match("^variable%.([%w_]+)$")
+    elseif kind == "ident" then
+      local name = node.val
+      local var_name = name:match("^variable%.([%w_]+)$")
       if var_name then
         if self._var_tainted[var_name] then
           return 0, true
         end
-        if self._vars[var_name] ~= nil then
-          return self._vars[var_name], false
+        local v = self._vars[var_name]
+        if v ~= nil then
+          return v, false
         end
-        if self._var_defaults[var_name] ~= nil then
-          return self._var_defaults[var_name], false
+        local dv = self._var_defaults[var_name]
+        if dv ~= nil then
+          return dv, false
         end
         return 0, false
       end
-      local val, supported, reason = self._resolver(node.val, ctx)
+      local val, supported, reason = self._resolver(name, ctx)
       if supported == false then
-        self:record_unsupported(node.val, reason)
+        self:record_unsupported(name, reason)
         return 0, true
       end
+      if type(val) == "number" then return val, false end
       return to_num(val), false
 
-    elseif node.kind == "func" then
-      local v, t = self:eval_ast(node.arg, ctx)
+    elseif kind == "func" then
+      local v, t = eval_node(self, node.arg, ctx)
       if t then return 0, true end
-      if node.fn == "floor" then return math.floor(to_num(v)), false end
-      if node.fn == "ceil" then return math.ceil(to_num(v)), false end
+      local n = (type(v) == "number") and v or to_num(v)
+      if node.fn == "floor" then return math.floor(n), false end
+      if node.fn == "ceil" then return math.ceil(n), false end
       self:record_unsupported("func:" .. tostring(node.fn), "unsupported_function")
       return 0, true
 
-    elseif node.kind == "unary" then
-      local r, rt = self:eval_ast(node.rhs, ctx)
+    elseif kind == "unary" then
+      local r, rt = eval_node(self, node.rhs, ctx)
       if rt then return 0, true end
-      if node.op == "!" then return to_bool(r) and 0 or 1, false end
-      if node.op == "-" then return -to_num(r), false end
-      if node.op == "+" then return to_num(r), false end
-      if node.op == "@" then return math.abs(to_num(r)), false end
+      local op = node.op
+      if op == "!" then return (r == 0 or r == false or r == nil) and 1 or 0, false end
+      local n = (type(r) == "number") and r or to_num(r)
+      if op == "-" then return -n, false end
+      if op == "+" then return n, false end
+      if op == "@" then return math.abs(n), false end
       return r, false
 
-    elseif node.kind == "bin" then
-      if node.op == "&" then
-        local lv, lt = self:eval_ast(node.lhs, ctx)
-        if not lt and not to_bool(lv) then
+    elseif kind == "bin" then
+      local op = node.op
+      if op == "&" then
+        local lv, lt = eval_node(self, node.lhs, ctx)
+        if not lt and (lv == 0 or lv == false or lv == nil) then
           return 0, false -- Known-false AND short-circuits cleanly
         end
-        local rv, rt = self:eval_ast(node.rhs, ctx)
-        if not rt and not to_bool(rv) then
+        local rv, rt = eval_node(self, node.rhs, ctx)
+        if not rt and (rv == 0 or rv == false or rv == nil) then
           return 0, false
         end
         if lt or rt then
@@ -382,13 +444,13 @@ function M.new_evaluator(resolver_fn)
         end
         return 1, false
 
-      elseif node.op == "|" then
-        local lv, lt = self:eval_ast(node.lhs, ctx)
-        if not lt and to_bool(lv) then
+      elseif op == "|" then
+        local lv, lt = eval_node(self, node.lhs, ctx)
+        if not lt and lv ~= 0 and lv ~= false and lv ~= nil then
           return 1, false -- Known-true OR short-circuits cleanly
         end
-        local rv, rt = self:eval_ast(node.rhs, ctx)
-        if not rt and to_bool(rv) then
+        local rv, rt = eval_node(self, node.rhs, ctx)
+        if not rt and rv ~= 0 and rv ~= false and rv ~= nil then
           return 1, false
         end
         if lt or rt then
@@ -396,44 +458,50 @@ function M.new_evaluator(resolver_fn)
         end
         return 0, false
 
-      elseif node.op == "^" then
-        local lv, lt = self:eval_ast(node.lhs, ctx)
-        local rv, rt = self:eval_ast(node.rhs, ctx)
+      elseif op == "^" then
+        local lv, lt = eval_node(self, node.lhs, ctx)
+        local rv, rt = eval_node(self, node.rhs, ctx)
         if lt or rt then return 0, true end
         return (to_bool(lv) ~= to_bool(rv)) and 1 or 0, false
       end
 
-      local lv, lt = self:eval_ast(node.lhs, ctx)
-      local rv, rt = self:eval_ast(node.rhs, ctx)
+      local lv, lt = eval_node(self, node.lhs, ctx)
+      local rv, rt = eval_node(self, node.rhs, ctx)
       if lt or rt then
         return 0, true
       end
-      local l, r = to_num(lv), to_num(rv)
+      local l = (type(lv) == "number") and lv or to_num(lv)
+      local r = (type(rv) == "number") and rv or to_num(rv)
 
-      if node.op == "+" then return l + r, false
-      elseif node.op == "-" then return l - r, false
-      elseif node.op == "*" then return l * r, false
-      elseif node.op == "%" then return (r ~= 0) and (l / r) or 0, false
-      elseif node.op == "%%" then return (r ~= 0) and math.fmod(l, r) or 0, false
+      if op == "+" then return l + r, false
+      elseif op == "-" then return l - r, false
+      elseif op == "*" then return l * r, false
+      elseif op == "%" then return (r ~= 0) and (l / r) or 0, false
+      elseif op == "%%" then return (r ~= 0) and math.fmod(l, r) or 0, false
       -- SimC expressions.cpp: <? is TOK_MAX (max), >? is TOK_MIN (min)
-      elseif node.op == "<?" then return math.max(l, r), false
-      elseif node.op == ">?" then return math.min(l, r), false
-      elseif node.op == "<" then return (l < r) and 1 or 0, false
-      elseif node.op == "<=" then return (l <= r) and 1 or 0, false
-      elseif node.op == ">" then return (l > r) and 1 or 0, false
-      elseif node.op == ">=" then return (l >= r) and 1 or 0, false
-      elseif node.op == "=" or node.op == "==" then return (math.abs(l - r) < 1e-9) and 1 or 0, false
-      elseif node.op == "!=" then return (math.abs(l - r) >= 1e-9) and 1 or 0, false
-      elseif node.op == "~=" then return fp_eq(l, r) and 1 or 0, false
-      elseif node.op == "~!=" then return (not fp_eq(l, r)) and 1 or 0, false
-      elseif node.op == "~<" then return (l < r and not fp_eq(l, r)) and 1 or 0, false
-      elseif node.op == "~<=" then return (l < r or fp_eq(l, r)) and 1 or 0, false
-      elseif node.op == "~>" then return (l > r and not fp_eq(l, r)) and 1 or 0, false
-      elseif node.op == "~>=" then return (l > r or fp_eq(l, r)) and 1 or 0, false
+      elseif op == "<?" then return math.max(l, r), false
+      elseif op == ">?" then return math.min(l, r), false
+      elseif op == "<" then return (l < r) and 1 or 0, false
+      elseif op == "<=" then return (l <= r) and 1 or 0, false
+      elseif op == ">" then return (l > r) and 1 or 0, false
+      elseif op == ">=" then return (l >= r) and 1 or 0, false
+      elseif op == "=" or op == "==" then return (math.abs(l - r) < 1e-9) and 1 or 0, false
+      elseif op == "!=" then return (math.abs(l - r) >= 1e-9) and 1 or 0, false
+      elseif op == "~=" then return fp_eq(l, r) and 1 or 0, false
+      elseif op == "~!=" then return (not fp_eq(l, r)) and 1 or 0, false
+      elseif op == "~<" then return (l < r and not fp_eq(l, r)) and 1 or 0, false
+      elseif op == "~<=" then return (l < r or fp_eq(l, r)) and 1 or 0, false
+      elseif op == "~>" then return (l > r and not fp_eq(l, r)) and 1 or 0, false
+      elseif op == "~>=" then return (l > r or fp_eq(l, r)) and 1 or 0, false
       end
     end
 
     return 0, true
+  end
+
+  --- Returns (numeric_value, is_tainted).
+  function ev:eval_ast(node, ctx)
+    return eval_node(self, node, ctx)
   end
 
   local function exec_variable(self, entry, ctx)
@@ -550,67 +618,260 @@ function M.new_evaluator(resolver_fn)
     end
   end
 
+  local function eval_entry_target_if(self, entry, ctx, action_ready_fn, list_name)
+    local tif = entry.target_if
+    if tif.invalid then
+      self:record_unsupported("target_if=" .. tostring(tif.raw), "unsupported_target_if_op")
+      return nil
+    end
+
+    local candidates = get_candidate_targets(ctx)
+    if candidates then
+      if tif.op == "max" or tif.op == "min" then
+        local best_target = nil
+        local best_val = nil
+        local cond_ast = entry.cond_ast
+        local expr_ast = tif.expr_ast
+        local is_max = (tif.op == "max")
+        for j = 1, #candidates do
+          local cand = candidates[j]
+          ctx._eval_target = cand
+          local cond_ok = true
+          if cond_ast then
+            local cv, ct = eval_node(self, cond_ast, ctx)
+            cond_ok = (not ct) and cv ~= 0 and cv ~= false and cv ~= nil
+          end
+          if cond_ok then
+            local tv, tt = eval_node(self, expr_ast, ctx)
+            if not tt then
+              local num = (type(tv) == "number") and tv or to_num(tv)
+              if num == num and num ~= math.huge and num ~= -math.huge then
+                if best_val == nil or (is_max and num > best_val) or ((not is_max) and num < best_val) then
+                  best_val = num
+                  best_target = cand
+                end
+              end
+            end
+          end
+        end
+        if best_target ~= nil then
+          ctx._eval_target = best_target
+          if not action_ready_fn or action_ready_fn(entry.action, entry, ctx) then
+            return {
+              action = entry.action,
+              list = list_name,
+              raw = entry.raw,
+              opts = entry.opts,
+              target = best_target,
+              unsupported = self._unsupported,
+            }
+          end
+        end
+        return nil
+      elseif tif.op == "first" then
+        local cond_ast = entry.cond_ast
+        local expr_ast = tif.expr_ast
+        for j = 1, #candidates do
+          local cand = candidates[j]
+          ctx._eval_target = cand
+          local cond_ok = true
+          if cond_ast then
+            local cv, ct = eval_node(self, cond_ast, ctx)
+            cond_ok = (not ct) and cv ~= 0 and cv ~= false and cv ~= nil
+          end
+          if cond_ok then
+            local tv, tt = eval_node(self, expr_ast, ctx)
+            if (not tt) and tv ~= 0 and tv ~= false and tv ~= nil then
+              if not action_ready_fn or action_ready_fn(entry.action, entry, ctx) then
+                return {
+                  action = entry.action,
+                  list = list_name,
+                  raw = entry.raw,
+                  opts = entry.opts,
+                  target = cand,
+                  unsupported = self._unsupported,
+                }
+              end
+            end
+          end
+        end
+        return nil
+      end
+      return nil
+    end
+
+    -- Graceful fallback to primary target when no candidate enemy list is provided
+    ctx._eval_target = nil
+    local cond_ok = true
+    if entry.cond_ast then
+      local cv, ct = eval_node(self, entry.cond_ast, ctx)
+      cond_ok = (not ct) and to_bool(cv)
+    end
+    if cond_ok then
+      local tv, tt = eval_node(self, tif.expr_ast, ctx)
+      if (not tt) and (tif.op ~= "first" or to_bool(tv)) then
+        if not action_ready_fn or action_ready_fn(entry.action, entry, ctx) then
+          return {
+            action = entry.action,
+            list = list_name,
+            raw = entry.raw,
+            opts = entry.opts,
+            target = (type(ctx.targets) == "table" and ctx.targets.primary) or nil,
+            unsupported = self._unsupported,
+          }
+        end
+      end
+    end
+    return nil
+  end
+
+  local function eval_entry_cycle(self, entry, ctx, action_ready_fn, list_name)
+    local candidates = get_candidate_targets(ctx)
+    if candidates then
+      local cond_ast = entry.cond_ast
+      for j = 1, #candidates do
+        local cand = candidates[j]
+        ctx._eval_target = cand
+        local cond_ok = true
+        if cond_ast then
+          local cv, ct = eval_node(self, cond_ast, ctx)
+          cond_ok = (not ct) and cv ~= 0 and cv ~= false and cv ~= nil
+        end
+        if cond_ok then
+          if not action_ready_fn or action_ready_fn(entry.action, entry, ctx) then
+            return {
+              action = entry.action,
+              list = list_name,
+              raw = entry.raw,
+              opts = entry.opts,
+              target = cand,
+              unsupported = self._unsupported,
+            }
+          end
+        end
+      end
+      return nil
+    end
+
+    -- Graceful fallback to primary target when no candidate enemy list is provided
+    ctx._eval_target = nil
+    local cond_ok = true
+    if entry.cond_ast then
+      local cv, ct = eval_node(self, entry.cond_ast, ctx)
+      cond_ok = (not ct) and to_bool(cv)
+    end
+    if cond_ok and (not action_ready_fn or action_ready_fn(entry.action, entry, ctx)) then
+      return {
+        action = entry.action,
+        list = list_name,
+        raw = entry.raw,
+        opts = entry.opts,
+        target = (type(ctx.targets) == "table" and ctx.targets.primary) or nil,
+        unsupported = self._unsupported,
+      }
+    end
+    return nil
+  end
+
+  local function run_list_inner(self, entries, list_name, lists, ctx, action_ready_fn, depth)
+    if depth > 8 then return nil end
+    local prev_action = ctx._current_action
+    local prev_target = ctx._eval_target
+    for i = 1, #entries do
+      local entry = entries[i]
+      local act = entry.action
+      ctx._current_action = act
+      if entry.target_if and act ~= "variable" and act ~= "call_action_list" and act ~= "run_action_list" then
+        local hit = eval_entry_target_if(self, entry, ctx, action_ready_fn, list_name)
+        ctx._eval_target = prev_target
+        if hit then
+          ctx._current_action = prev_action
+          return hit
+        end
+      elseif entry.cycle_targets and act ~= "variable" and act ~= "call_action_list" and act ~= "run_action_list" then
+        local hit = eval_entry_cycle(self, entry, ctx, action_ready_fn, list_name)
+        ctx._eval_target = prev_target
+        if hit then
+          ctx._current_action = prev_action
+          return hit
+        end
+      elseif entry.target_if and entry.target_if.invalid then
+        self:record_unsupported("target_if=" .. tostring(entry.target_if.raw), "unsupported_target_if_op")
+      else
+        local cond_ok = true
+        if entry.cond_ast then
+          local cv, ct = eval_node(self, entry.cond_ast, ctx)
+          cond_ok = (not ct) and cv ~= 0 and cv ~= false and cv ~= nil
+        end
+
+        if act == "variable" and entry.opts.name then
+          if cond_ok then
+            exec_variable(self, entry, ctx)
+          end
+        elseif act == "call_action_list" and entry.opts.name then
+          if cond_ok then
+            local sub = lists[entry.opts.name]
+            if sub then
+              local hit = run_list_inner(self, sub, entry.opts.name, lists, ctx, action_ready_fn, depth + 1)
+              if hit then
+                ctx._current_action = prev_action
+                ctx._eval_target = prev_target
+                return hit
+              end
+            end
+          end
+        elseif act == "run_action_list" and entry.opts.name then
+          if cond_ok then
+            local sub = lists[entry.opts.name]
+            local hit = sub and run_list_inner(self, sub, entry.opts.name, lists, ctx, action_ready_fn, depth + 1) or nil
+            ctx._current_action = prev_action
+            ctx._eval_target = prev_target
+            return hit
+          end
+        elseif cond_ok then
+          if not action_ready_fn or action_ready_fn(act, entry, ctx) then
+            ctx._current_action = prev_action
+            ctx._eval_target = prev_target
+            return {
+              action = act,
+              list = list_name,
+              raw = entry.raw,
+              opts = entry.opts,
+              unsupported = self._unsupported,
+            }
+          end
+        end
+      end
+    end
+    ctx._current_action = prev_action
+    ctx._eval_target = prev_target
+    return nil
+  end
+
   --- Run compiled APL lists and return the first ready action + trace.
   function ev:run(lists, ctx, action_ready_fn, start_list, depth)
     depth = depth or 0
     if depth > 8 then return nil end
     if depth == 0 then
-      self._vars = {}
-      self._var_defaults = {}
-      self._var_tainted = {}
-      self._unsupported = {}
-      self._unsupported_set = {}
+      self:reset()
     end
     local list_name = start_list or "default"
     local entries = lists[list_name]
     if not entries then return nil end
 
     ctx = ctx or {}
-    local prev_action = ctx._current_action
-
-    for i = 1, #entries do
-      local entry = entries[i]
-      ctx._current_action = entry.action
-      local cond_ok = true
-      if entry.cond_ast then
-        local cv, ct = self:eval_ast(entry.cond_ast, ctx)
-        cond_ok = (not ct) and to_bool(cv)
+    if depth == 0 then
+      local prev_action = ctx._current_action
+      local prev_target = ctx._eval_target
+      local ok, res = pcall(run_list_inner, self, entries, list_name, lists, ctx, action_ready_fn, depth)
+      ctx._current_action = prev_action
+      ctx._eval_target = prev_target
+      if not ok then
+        error(res, 0)
       end
-
-      if entry.action == "variable" and entry.opts.name then
-        if cond_ok then
-          exec_variable(self, entry, ctx)
-        end
-      elseif entry.action == "call_action_list" and entry.opts.name then
-        if cond_ok then
-          local hit = self:run(lists, ctx, action_ready_fn, entry.opts.name, depth + 1)
-          if hit then
-            ctx._current_action = prev_action
-            return hit
-          end
-        end
-      elseif entry.action == "run_action_list" and entry.opts.name then
-        if cond_ok then
-          local hit = self:run(lists, ctx, action_ready_fn, entry.opts.name, depth + 1)
-          ctx._current_action = prev_action
-          return hit
-        end
-      elseif cond_ok then
-        if not action_ready_fn or action_ready_fn(entry.action, entry, ctx) then
-          ctx._current_action = prev_action
-          return {
-            action = entry.action,
-            list = list_name,
-            raw = entry.raw,
-            opts = entry.opts,
-            unsupported = self._unsupported,
-          }
-        end
-      end
+      return res
     end
-
-    ctx._current_action = prev_action
-    return nil
+    return run_list_inner(self, entries, list_name, lists, ctx, action_ready_fn, depth)
   end
 
   function ev:unsupported_list()

@@ -5,7 +5,8 @@
          encounter overrides, and microsecond evaluation latency (avg/p95/max)
        - Exports RFC 8259 JSON, RFC 4180 CSV, and self-contained HTML combat audit reports. ]]
 
-local Util = require("core/util")
+local Util   = require("core/util")
+local Config = require("core/config")
 
 local M = {}
 
@@ -18,10 +19,31 @@ local function html_escape(s)
     :gsub("'", "&#39;")
 end
 
+local function format_aura_label(key)
+  local s = tostring(key or ""):gsub("_+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  if s == "" then
+    return "Aura"
+  end
+  return (s:gsub("(%a)([%w']*)", function(first, rest)
+    return first:upper() .. rest
+  end))
+end
+
+local function is_enabled(self)
+  if self.enabled == false then
+    return false
+  end
+  if not (self._cfg and self._cfg.telemetry) then
+    return false
+  end
+  return self._cfg.telemetry.enabled ~= false
+end
+
 function M.new(cfg)
   local tc = (cfg and cfg.telemetry) or {}
   local tm = {
     _cfg = cfg,
+    enabled = nil,
     _snapshots = Util.new_ring_buffer(tc.maxSnapshots or 600),
     _decisions = Util.new_ring_buffer(tc.maxDecisionLog or 300),
     _casts     = Util.new_ring_buffer(300),
@@ -78,6 +100,9 @@ function M.new(cfg)
   end
 
   function tm:record_player_cast(spell_id, spell_name, now, in_combat)
+    if not is_enabled(self) then
+      return
+    end
     local m = self._metrics
     now = now or 0
     local dt = now - (m.last_rec_at or 0)
@@ -95,7 +120,7 @@ function M.new(cfg)
   end
 
   function tm:record_tick(snap, rec, ctx)
-    if not (self._cfg and self._cfg.telemetry and self._cfg.telemetry.enabled ~= false) then
+    if not is_enabled(self) then
       return
     end
     local m = self._metrics
@@ -219,6 +244,41 @@ function M.new(cfg)
     }
   end
 
+  --- Pure, zero-side-effect diagnostic summary of ring-buffer fills/capacities,
+  --- active errors, overcap metrics, and evaluation latency statistics.
+  function tm:diagnostic_summary()
+    local s = self:summary()
+    return {
+      enabled = is_enabled(self),
+      buffers = {
+        snapshots = { count = self._snapshots:count(), capacity = self._snapshots._cap or 0 },
+        recommendations = { count = self._decisions:count(), capacity = self._decisions._cap or 0 },
+        decisions = { count = self._decisions:count(), capacity = self._decisions._cap or 0 },
+        events = { count = self._casts:count(), capacity = self._casts._cap or 0 },
+        casts = { count = self._casts:count(), capacity = self._casts._cap or 0 },
+        errors = { count = self._errors:count(), capacity = self._errors._cap or 0 },
+        latencies = { count = self._latencies:count(), capacity = self._latencies._cap or 0 },
+      },
+      error_count = s.errors,
+      active_errors = s.errors,
+      ticks = s.ticks,
+      in_combat_ticks = s.in_combat_ticks,
+      overcaps = {
+        energy = s.energy_overcap_events,
+        cp = s.cp_overcap_events,
+      },
+      energy_overcap_events = s.energy_overcap_events,
+      cp_overcap_events = s.cp_overcap_events,
+      missed_opportunities = s.missed_opportunities,
+      encounter_override_ticks = s.encounter_override_ticks,
+      latency_us = {
+        avg = s.avg_eval_us,
+        p95 = s.p95_eval_us,
+        max = s.max_eval_us,
+      },
+    }
+  end
+
   function tm:recent_decisions(limit)
     local arr = self._decisions:to_array()
     if not limit or #arr <= limit then return arr end
@@ -236,7 +296,7 @@ function M.new(cfg)
   function tm:export_json()
     return Util.encode_json({
       suite = "SylvanasDPSSuite",
-      version = "1.0.1",
+      version = Config.SUITE_VERSION,
       summary = self:summary(),
       decisions = Util.json_array(self._decisions:to_array()),
       casts = Util.json_array(self._casts:to_array()),
@@ -290,6 +350,28 @@ function M.new(cfg)
         e.t or 0, html_escape(e.label), html_escape(e.error)
       )
     end
+    local aura_cards = {}
+    local aura_keys = {}
+    if type(s.aura_uptimes_pct) == "table" then
+      for k in pairs(s.aura_uptimes_pct) do
+        aura_keys[#aura_keys + 1] = k
+      end
+    end
+    if #aura_keys > 0 then
+      table.sort(aura_keys, function(a, b) return tostring(a) < tostring(b) end)
+      for i = 1, #aura_keys do
+        local k = aura_keys[i]
+        aura_cards[#aura_cards + 1] = string.format(
+          '  <div class="card"><div class="k">%s Uptime</div><div class="v">%.1f%%</div></div>',
+          html_escape(format_aura_label(k)),
+          s.aura_uptimes_pct[k] or 0
+        )
+      end
+    else
+      aura_cards[1] = string.format('  <div class="card"><div class="k">Garrote Uptime</div><div class="v">%.1f%%</div></div>', s.garrote_uptime_pct)
+      aura_cards[2] = string.format('  <div class="card"><div class="k">Rupture Uptime</div><div class="v">%.1f%%</div></div>', s.rupture_uptime_pct)
+      aura_cards[3] = string.format('  <div class="card"><div class="k">Envenom Uptime</div><div class="v">%.1f%%</div></div>', s.envenom_uptime_pct)
+    end
     return string.format([[<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>SylvanasDPSSuite Combat Audit Report</title>
@@ -304,11 +386,9 @@ th,td{padding:8px 10px;border-bottom:1px solid #2c313d;text-align:left;font-size
 th{background:#222630;color:#c9d1d9}
 </style></head><body>
 <h1>SylvanasDPSSuite — Combat Audit Report</h1>
-<p>Version 1.0.1 | Ticks: %d (In Combat: %d) | Errors: %d</p>
+<p>Version %s | Ticks: %d (In Combat: %d) | Errors: %d</p>
 <div class="grid">
-  <div class="card"><div class="k">Garrote Uptime</div><div class="v">%.1f%%</div></div>
-  <div class="card"><div class="k">Rupture Uptime</div><div class="v">%.1f%%</div></div>
-  <div class="card"><div class="k">Envenom Uptime</div><div class="v">%.1f%%</div></div>
+%s
   <div class="card"><div class="k">Avg / p95 Latency</div><div class="v">%.1f / %.1f us</div></div>
   <div class="card"><div class="k">Energy Overcaps</div><div class="v">%d</div></div>
   <div class="card"><div class="k">CP Overcaps</div><div class="v">%d</div></div>
@@ -321,8 +401,9 @@ th{background:#222630;color:#c9d1d9}
 <h2>Recorded Errors (%d entries)</h2>
 <table><thead><tr><th>Time (s)</th><th>Component</th><th>Error</th></tr></thead>
 <tbody>%s</tbody></table></body></html>]],
+      html_escape(Config.SUITE_VERSION),
       s.ticks, s.in_combat_ticks, s.errors,
-      s.garrote_uptime_pct, s.rupture_uptime_pct, s.envenom_uptime_pct,
+      table.concat(aura_cards, "\n"),
       s.avg_eval_us, s.p95_eval_us,
       s.energy_overcap_events, s.cp_overcap_events,
       s.encounter_override_ticks, s.missed_opportunities,

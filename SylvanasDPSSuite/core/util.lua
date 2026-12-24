@@ -111,8 +111,71 @@ function M.clamp(x, lo, hi)
   return x
 end
 
+local NO_METHOD = {}
+
+local function call_method0(obj, method_name)
+  local fn = obj[method_name]
+  if type(fn) ~= "function" then
+    return NO_METHOD
+  end
+  return fn(obj)
+end
+
+local function call_method1(obj, method_name, arg1)
+  local fn = obj[method_name]
+  if type(fn) ~= "function" then
+    return NO_METHOD
+  end
+  return fn(obj, arg1)
+end
+
+--- Return `v` if it is a finite number (not NaN or +/-inf), else `fallback` (default 0).
+function M.safe_num(v, fallback)
+  if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then
+    return v
+  end
+  if fallback == nil then
+    return 0
+  end
+  return fallback
+end
+
+--- Safely invoke `obj[method_name](obj)` with zero closure allocation and a single pcall.
+--- Preserves `false` and `nil` return values on success (no ternary trap).
+function M.safe_method(obj, method_name, fallback)
+  if obj == nil then
+    return fallback
+  end
+  local ot = type(obj)
+  if ot ~= "table" and ot ~= "userdata" and ot ~= "cdata" then
+    return fallback
+  end
+  local ok, res = pcall(call_method0, obj, method_name)
+  if ok and res ~= NO_METHOD then
+    return res
+  end
+  return fallback
+end
+
+--- Safely invoke `obj[method_name](obj, arg1)` with zero closure allocation and a single pcall.
+--- Preserves `false` and `nil` return values on success (no ternary trap).
+function M.safe_method1(obj, method_name, arg1, fallback)
+  if obj == nil then
+    return fallback
+  end
+  local ot = type(obj)
+  if ot ~= "table" and ot ~= "userdata" and ot ~= "cdata" then
+    return fallback
+  end
+  local ok, res = pcall(call_method1, obj, method_name, arg1)
+  if ok and res ~= NO_METHOD then
+    return res
+  end
+  return fallback
+end
+
 function M.round(x, decimals)
-  if type(x) ~= "number" or x ~= x then
+  if type(x) ~= "number" or x ~= x or x == math.huge or x == -math.huge then
     return 0
   end
   if not decimals or decimals <= 0 then

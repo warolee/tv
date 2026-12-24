@@ -117,6 +117,10 @@ function M.new(opts)
     _learned = opts.learned or {},
     _cooldowns = opts.cooldowns or {},
     _charges = opts.charges or {},
+    _spell_costs = opts.spell_costs or {},
+    _equipped_item_ids = opts.equipped_item_ids,
+    _izi_spells = opts.izi_spells or {},
+    _degraded_override = opts.degraded_capabilities,
     _incoming = { total = 0, phys = 0, mag = 0 },
     _files = {},
     _logs = {},
@@ -125,12 +129,15 @@ function M.new(opts)
     _los = opts.los ~= false,
     _defensive_allowed = true,
     _caps = opts.caps or {
-      core = true, object_manager = true, spell_book = true, input = true,
+      core = true, object_manager = true, spell_book = true, spell_costs = true,
+      equipped_items = true, input = true,
       graphics_2d = true, graphics_los = true, file_io = true, sound = true,
       cpu_ticks = true, izi_sdk = true, health_prediction = true, target_selector = true,
       buff_manager = true, unit_helper = true, spell_helper = true, plugin_helper = true,
       dungeons_helper = true, dbm = false, bigwigs = false, cast_callback = true,
     },
+    _caps_cache = nil,
+    _caps_cached_at = -1e9,
     _instance = opts.instance or { instance_id = 0, instance_name = "Test Arena", difficulty_id = 0, keystone_level = 0, map_id = 0, kind = "raid" },
   }
 
@@ -141,12 +148,79 @@ function M.new(opts)
   function a:set_incoming(total, phys, mag) self._incoming = { total = total or 0, phys = phys or 0, mag = mag or 0 } end
   function a:set_learned(tbl) self._learned = tbl end
   function a:set_cooldown(id, rem) self._cooldowns[id] = rem end
-  function a:degrade(cap_name) self._caps[cap_name] = false end
+  function a:set_spell_cost(spell_id, cost, power_type)
+    if power_type == nil then
+      self._spell_costs[spell_id] = cost
+      return
+    end
+    local entry = self._spell_costs[spell_id]
+    if type(entry) ~= "table" then
+      entry = {}
+      self._spell_costs[spell_id] = entry
+    end
+    if type(entry[1]) == "table" then
+      for i = 1, #entry do
+        if entry[i].cost_type == power_type then
+          entry[i].cost = cost
+          return
+        end
+      end
+      entry[#entry + 1] = { cost = cost, min_cost = cost, cost_type = power_type }
+    else
+      entry[power_type] = cost
+    end
+  end
+  function a:set_equipped_item_ids(tbl) self._equipped_item_ids = tbl end
+  function a:degrade(cap_name)
+    self._caps[cap_name] = false
+    self._caps_cache = nil
+    self._degraded_cache = nil
+  end
 
   function a:power_types() return POWER_TYPES end
   function a:class_ids() return CLASS_IDS end
   function a:spec_enum() return nil end
-  function a:capabilities() return self._caps end
+  function a:capabilities(force_refresh)
+    local now = self._now
+    if not force_refresh and self._caps_cache ~= nil then
+      local age = now - self._caps_cached_at
+      if age >= 0 and age < 5.0 then
+        return self._caps_cache
+      end
+    end
+    self._caps_cache = self._caps
+    self._caps_cached_at = now
+    self._degraded_cache = nil
+    return self._caps_cache
+  end
+  function a:degraded_capabilities(force_refresh)
+    if self._degraded_override ~= nil then
+      return self._degraded_override
+    end
+    local caps = self:capabilities(force_refresh)
+    if self._degraded_cache ~= nil then
+      return self._degraded_cache
+    end
+    local names = {}
+    for k, v in pairs(caps) do
+      if v == false then
+        names[#names + 1] = k
+      end
+    end
+    table.sort(names)
+    local out = {}
+    for i = 1, #names do
+      local k = names[i]
+      out[i] = {
+        capability = k,
+        severity = "degraded",
+        reason = "capability disabled in MockAdapter",
+        impact = "mock degraded fallback active",
+      }
+    end
+    self._degraded_cache = out
+    return out
+  end
   function a:now() return self._now end
   function a:game_time_ms() return self._now * 1000 end
   function a:now_us() return os.clock() * 1e6 end
@@ -169,7 +243,94 @@ function M.new(opts)
     return ((self._cooldowns[id] or 0) <= 0.1) and 1 or 0, 1
   end
   function a:get_spell_name(id) return "Spell_" .. tostring(id) end
-  function a:get_spell_cost(_id) return nil end
+  function a:get_spell_cost(id)
+    local entry = self._spell_costs[id]
+    if type(entry) == "table" then return entry end
+    return nil
+  end
+  function a:get_spell_resource_cost(spell_id, power_type, fallback)
+    if not spell_id then return fallback end
+    local entry = self._spell_costs[spell_id]
+    if type(entry) == "number" then
+      if entry == entry and entry ~= math.huge and entry ~= -math.huge and entry >= 0 then
+        return entry
+      end
+      return fallback
+    end
+    if type(entry) == "table" then
+      if power_type ~= nil and type(entry[power_type]) == "number" then
+        local c = entry[power_type]
+        if c == c and c ~= math.huge and c ~= -math.huge and c >= 0 then
+          return c
+        end
+      end
+      for i = 1, #entry do
+        local s = entry[i]
+        if type(s) == "table" and (power_type == nil or s.cost_type == power_type) then
+          local c = s.cost
+          if type(c) == "number" and c == c and c ~= math.huge and c ~= -math.huge and c >= 0 then
+            return c
+          end
+          local mc = s.min_cost
+          if type(mc) == "number" and mc == mc and mc ~= math.huge and mc ~= -math.huge and mc >= 0 then
+            return mc
+          end
+        end
+      end
+      if power_type == nil and type(entry[POWER_TYPES.ENERGY]) == "number" then
+        return entry[POWER_TYPES.ENERGY]
+      end
+    end
+    return fallback
+  end
+  function a:get_equipped_item_ids(me)
+    local out = {}
+    if type(self._equipped_item_ids) == "table" then
+      for slot, item_id in pairs(self._equipped_item_ids) do
+        out[slot] = item_id
+      end
+      return out
+    end
+    if me == nil then
+      return out
+    end
+    if type(me.get_equipped_items) == "function" then
+      local items = me:get_equipped_items()
+      if type(items) == "table" then
+        for _, info in pairs(items) do
+          if type(info) == "table" and info.slot_id and info.object and type(info.object.get_item_id) == "function" then
+            local id = info.object:get_item_id()
+            if type(id) == "number" and id > 0 then
+              out[info.slot_id] = id
+            end
+          end
+        end
+      end
+    end
+    local has_any = false
+    for _ in pairs(out) do has_any = true; break end
+    if not has_any and type(me.get_item_at_inventory_slot) == "function" then
+      for slot = 1, 19 do
+        local info = me:get_item_at_inventory_slot(slot)
+        if type(info) == "table" and info.object and type(info.object.get_item_id) == "function" then
+          local id = info.object:get_item_id()
+          if type(id) == "number" and id > 0 then
+            out[slot] = id
+          end
+        end
+      end
+    end
+    return out
+  end
+  function a:get_izi_spell(id_or_list)
+    local key
+    if type(id_or_list) == "table" then
+      key = table.concat(id_or_list, ",")
+    else
+      key = tostring(id_or_list)
+    end
+    return self._izi_spells[key]
+  end
   function a:is_line_of_sight(_a, _b) return self._los end
   function a:get_incoming_damage(_u, _w)
     if not self._caps.health_prediction then return 0, 0, 0 end

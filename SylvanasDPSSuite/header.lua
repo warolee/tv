@@ -5,7 +5,7 @@
 
 local plugin = {}
 plugin.name    = "Sylvanas DPS Suite"
-plugin.version = "1.0.1"
+plugin.version = "1.1.0"
 plugin.author  = "warolee"
 plugin.load    = true
 

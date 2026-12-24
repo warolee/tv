@@ -55,7 +55,7 @@ end
 -- Preflight report
 do
   local notes = runtime:preflight()
-  adapter:log("[SylvanasDPSSuite] Loaded v1.0.1 (midnight-12.1.7)")
+  adapter:log("[SylvanasDPSSuite] Loaded v1.1.0 (midnight-12.1.7)")
   for i = 1, #notes do
     adapter:log("[SylvanasDPSSuite] Preflight: " .. tostring(notes[i]))
   end

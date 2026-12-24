@@ -17,9 +17,18 @@ local InterruptEngine = require("engine/interrupt_engine")
 local PredictiveEngine= require("engine/predictive_engine")
 local RotationEngine  = require("engine/rotation_engine")
 local Telemetry       = require("telemetry/telemetry")
-local Assassination   = require("specs/rogue/assassination")
+local Specs           = require("specs/init")
 
 local M = {}
+
+local function resolve_hook_table(hook)
+  if type(hook) == "function" then
+    return hook()
+  elseif type(hook) == "table" then
+    return hook
+  end
+  return nil
+end
 
 function M.new(adapter, initial_cfg)
   local cfg = Config.new(initial_cfg)
@@ -27,29 +36,7 @@ function M.new(adapter, initial_cfg)
   persist:load()
 
   local registry = ClassRegistry.new()
-  local class_ids = adapter:class_ids()
-  local spec_enum = adapter:spec_enum()
-  local assa_spec_id = 1
-  if spec_enum and spec_enum.get_spec_id_from_enum and spec_enum.spec_enum and spec_enum.spec_enum.ASSASSINATION_ROGUE then
-    local ok, id = pcall(spec_enum.get_spec_id_from_enum, spec_enum.spec_enum.ASSASSINATION_ROGUE)
-    if ok and type(id) == "number" and id > 0 then assa_spec_id = id end
-  end
-
-  registry:register({
-    key = "rogue_assassination",
-    class_id = class_ids.ROGUE or 4,
-    spec_id = assa_spec_id,
-    spec_name = "Assassination Rogue",
-    role = "dps",
-    watched_cooldowns = Assassination.watched_cooldowns,
-    count_active_bleeds = Assassination.count_active_bleeds,
-    cooldown_sync_pairs = Assassination.cooldown_sync_pairs,
-    defensive_kit = Assassination.defensive_kit,
-    interrupt_kit = Assassination.interrupt_kit,
-    telemetry_auras = Assassination.telemetry_auras,
-    has_venomous_wounds = true,
-    recommend = Assassination.recommend,
-  })
+  Specs.register_all(registry, adapter)
 
   local combat_state = CombatState.new(adapter)
   local target_eval  = TargetEval.new(adapter)
@@ -61,6 +48,19 @@ function M.new(adapter, initial_cfg)
   local interrupt    = InterruptEngine.new(adapter)
   local predictive   = PredictiveEngine.new()
   local telemetry    = Telemetry.new(cfg)
+
+  -- Prime CombatState spec hooks immediately if the current player spec is already known
+  if combat_state and type(combat_state.set_spec_hooks) == "function" then
+    local me = adapter:get_local_player()
+    if me and type(me.get_class) == "function" then
+      local ok_c, cid = pcall(me.get_class, me)
+      local sid = adapter:get_specialization_id(me)
+      if ok_c and type(cid) == "number" and type(sid) == "number" then
+        local init_spec = registry:resolve(cid, sid)
+        combat_state:set_spec_hooks(init_spec and init_spec.combat_state_hooks or nil)
+      end
+    end
+  end
 
   local rotation = RotationEngine.new({
     adapter = adapter,
@@ -129,15 +129,80 @@ function M.new(adapter, initial_cfg)
     encounter:install_bridges()
   end
 
+  function rm:degraded_capabilities()
+    if self.adapter and type(self.adapter.degraded_capabilities) == "function" then
+      local ok, list = pcall(self.adapter.degraded_capabilities, self.adapter)
+      if ok and type(list) == "table" then
+        return list
+      end
+    end
+    return {}
+  end
+
   function rm:preflight()
     local caps = adapter:capabilities()
     local notes = {}
+    local contract_ver = registry:contract_version()
+    local spec_list = registry:list()
+    local spec_statuses = {}
+    local valid_count = 0
+    local invalid_count = 0
+
     if not caps.object_manager then notes[#notes + 1] = "object_manager missing (idle)" end
     if not caps.spell_book then notes[#notes + 1] = "spell_book missing" end
     if not caps.health_prediction then notes[#notes + 1] = "health_prediction optional module absent (HP% defensive fallback active)" end
     if not caps.izi_sdk then notes[#notes + 1] = "izi_sdk absent (Core API fallback active)" end
     notes[#notes + 1] = string.format("Bridges: DBM=%s, BigWigs=%s", tostring(caps.dbm), tostring(caps.bigwigs))
-    return notes, caps
+    notes[#notes + 1] = string.format("Spec contract version: v%d", contract_ver)
+
+    for i = 1, #spec_list do
+      local entry = spec_list[i]
+      local spec_tbl = registry:get(entry.key)
+      local ok_spec, errs = registry:validate_spec(spec_tbl)
+      spec_statuses[#spec_statuses + 1] = {
+        key = entry.key,
+        valid = ok_spec,
+        contract_version = entry.contract_version,
+        errors = errs,
+      }
+      if ok_spec then
+        valid_count = valid_count + 1
+      else
+        invalid_count = invalid_count + 1
+        notes[#notes + 1] = string.format("Spec invalid (%s): %s", entry.key, table.concat(errs, "; "))
+      end
+    end
+    notes[#notes + 1] = string.format("Specs validated: %d valid, %d invalid", valid_count, invalid_count)
+
+    local degraded = self:degraded_capabilities()
+    local degraded_names = {}
+    if #degraded > 0 then
+      for i = 1, #degraded do
+        local entry = degraded[i]
+        if type(entry) == "table" then
+          degraded_names[#degraded_names + 1] = tostring(entry.capability or entry.name or "unknown")
+        else
+          degraded_names[#degraded_names + 1] = tostring(entry)
+        end
+      end
+    else
+      for k, v in pairs(degraded) do
+        if v then degraded_names[#degraded_names + 1] = tostring(k) end
+      end
+      table.sort(degraded_names)
+    end
+    if #degraded_names > 0 then
+      notes[#notes + 1] = "Degraded capabilities: " .. table.concat(degraded_names, ", ")
+    end
+
+    local report = {
+      contract_version = contract_ver,
+      specs = spec_statuses,
+      valid_specs = valid_count,
+      invalid_specs = invalid_count,
+      degraded_capabilities = degraded,
+    }
+    return notes, caps, report
   end
 
   function rm:on_spell_cast(spell_id, caster, target)
@@ -150,7 +215,7 @@ function M.new(adapter, initial_cfg)
         local in_combat = self.last_snap and self.last_snap.in_combat == true
         telemetry:record_player_cast(spell_id, sname, now, in_combat)
         local active_spec = registry:active()
-        local def_kit = active_spec and active_spec.defensive_kit and active_spec.defensive_kit() or nil
+        local def_kit = active_spec and resolve_hook_table(active_spec.defensive_kit) or nil
         if defensive:is_defensive_spell(spell_id, def_kit) then
           defensive:mark_used(now, cfg)
         end
@@ -159,6 +224,10 @@ function M.new(adapter, initial_cfg)
   end
 
   function rm:execute_recommendation(rec, snap)
+    -- Hard safety boundary: assist execution requires both explicit mode and live assist activation
+    if cfg.runtime.executionMode ~= "assist" or self.assist_active ~= true then
+      return false
+    end
     if not rec or rec.category == "wait" or rec.category == "pool" then
       return false
     end
@@ -221,7 +290,7 @@ function M.new(adapter, initial_cfg)
       self.last_ctx = ctx
       telemetry:record_tick(snap, rec, ctx)
 
-      if cfg.runtime.executionMode == "assist" and self.assist_active and rec then
+      if cfg.runtime.executionMode == "assist" and self.assist_active == true and rec then
         self:execute_recommendation(rec, snap)
       end
       res_rec = rec

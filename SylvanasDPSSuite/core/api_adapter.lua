@@ -4,7 +4,47 @@
      Every optional capability is feature-detected with `pcall` and reported
      in `adapter:capabilities()` so Diagnostics & Preflight never guess. ]]
 
+local Util = require("core/util")
+
 local M = {}
+
+local INVALID_NUM = {}
+local CAPS_CACHE_TTL_SEC = 5.0
+local unpack_fn = table.unpack or unpack
+
+local function raw_get(tbl, key)
+  return tbl[key]
+end
+
+local function is_indexable(v)
+  local tv = type(v)
+  return tv == "table" or tv == "userdata" or tv == "cdata"
+end
+
+local CAP_DEGRADATION_SPECS = {
+  { key = "core", severity = "critical", reason = "global core table missing", impact = "suite runs inert offline fallback" },
+  { key = "object_manager", severity = "critical", reason = "core.object_manager.get_local_player or get_all_objects missing", impact = "idle with no unit or target tracking" },
+  { key = "spell_book", severity = "critical", reason = "core.spell_book.has_spell or get_spell_cooldown missing", impact = "cannot detect learned spells or cooldowns" },
+  { key = "spell_costs", severity = "degraded", reason = "core.spell_book.get_spell_costs missing", impact = "get_spell_resource_cost returns caller fallback" },
+  { key = "equipped_items", severity = "degraded", reason = "local player absent or lacks get_equipped_items/get_item_at_inventory_slot", impact = "get_equipped_item_ids returns empty table" },
+  { key = "cast_callback", severity = "degraded", reason = "core.register_on_spell_cast_callback missing", impact = "cast snapshots and manual defensive lockout hook unavailable" },
+  { key = "graphics_2d", severity = "degraded", reason = "core.graphics.text_2d or rect_2d_filled missing", impact = "HUD overlay rendering disabled" },
+  { key = "graphics_los", severity = "degraded", reason = "core.graphics.is_line_of_sight missing", impact = "line-of-sight checks optimistically return true" },
+  { key = "file_io", severity = "degraded", reason = "core.read_data_file or write_data_file missing", impact = "settings persistence and file exports disabled" },
+  { key = "input", severity = "optional", reason = "core.input.cast_target_spell missing", impact = "recommend-only unaffected; optional assist casting disabled" },
+  { key = "sound", severity = "optional", reason = "core.play_sound_by_id/play_sound missing", impact = "audio alerts disabled" },
+  { key = "cpu_ticks", severity = "optional", reason = "core.cpu_ticks or cpu_ticks_per_second missing", impact = "microsecond profiling falls back to os.clock()" },
+  { key = "izi_sdk", severity = "optional", reason = "common/izi_sdk absent", impact = "Core API fallbacks active" },
+  { key = "health_prediction", severity = "optional", reason = "common/modules/health_prediction absent", impact = "DefensiveEngine degrades to HP% thresholds" },
+  { key = "target_selector", severity = "optional", reason = "common/modules/target_selector absent", impact = "falls back to sorted get_all_objects()" },
+  { key = "buff_manager", severity = "optional", reason = "common/modules/buff_manager absent", impact = "probed only; aura reads use direct unit aura getters" },
+  { key = "unit_helper", severity = "optional", reason = "common/utility/unit_helper absent", impact = "falls back to get_group_role() checks" },
+  { key = "spell_helper", severity = "optional", reason = "common/utility/spell_helper absent", impact = "spell checks use core.spell_book directly" },
+  { key = "plugin_helper", severity = "optional", reason = "common/utility/plugin_helper absent", impact = "defensive block flag defaults to allowed" },
+  { key = "dungeons_helper", severity = "optional", reason = "common/utility/dungeons_helper absent", impact = "probed only" },
+  { key = "dbm", severity = "optional", reason = "DBM.RegisterCallback unavailable", impact = "DBM boss timer bridge disabled" },
+  { key = "bigwigs", severity = "optional", reason = "BigWigs/AceEvent-3.0 unavailable", impact = "BigWigs boss timer bridge disabled" },
+}
 
 local function safe_require(path)
   local ok, mod = pcall(require, path)
@@ -32,21 +72,24 @@ local function has_path(root_tbl, path)
 end
 
 local function global_env(c)
-  local env = _G
-  pcall(function()
-    if c and c.game_ui and c.game_ui.get_global_env then
-      local g = c.game_ui.get_global_env()
-      if type(g) == "table" then
-        env = g
+  if is_indexable(c) then
+    local ok_ui, game_ui = pcall(raw_get, c, "game_ui")
+    if ok_ui and is_indexable(game_ui) then
+      local ok_fn, fn = pcall(raw_get, game_ui, "get_global_env")
+      if ok_fn and type(fn) == "function" then
+        local ok_g, g = pcall(fn)
+        if ok_g and type(g) == "table" then
+          return g
+        end
       end
     end
-  end)
-  return env or {}
+  end
+  return _G or {}
 end
 
 local function g_get(c, name)
   local g = global_env(c)
-  local ok, v = pcall(function() return g[name] end)
+  local ok, v = pcall(raw_get, g, name)
   if ok then return v end
   return nil
 end
@@ -110,6 +153,8 @@ function M.create_live()
     _vec3 = vec3,
     _color = color,
     _spell_cache = {},
+    _caps_cache = nil,
+    _caps_cached_at = -1e9,
   }
 
   function adapter:power_types()
@@ -136,26 +181,45 @@ function M.create_live()
       local ok, ace = pcall(libstub, "AceEvent-3.0", true)
       if ok and type(ace) == "table" then return ace end
     elseif type(libstub) == "table" then
-      local ok, ace = pcall(function()
-        if type(libstub.GetLibrary) == "function" then
-          return libstub:GetLibrary("AceEvent-3.0", true)
-        end
-        return libstub("AceEvent-3.0", true)
-      end)
+      local ok_gl, get_lib = pcall(raw_get, libstub, "GetLibrary")
+      if ok_gl and type(get_lib) == "function" then
+        local ok, ace = pcall(get_lib, libstub, "AceEvent-3.0", true)
+        if ok and type(ace) == "table" then return ace end
+      end
+      local ok, ace = pcall(libstub, "AceEvent-3.0", true)
       if ok and type(ace) == "table" then return ace end
     end
     return nil
   end
 
-  function adapter:capabilities()
+  --- Probe runtime capabilities and cache the result for 5 seconds unless `force_refresh` is true.
+  function adapter:capabilities(force_refresh)
+    local now = self:now()
+    if not force_refresh and self._caps_cache ~= nil then
+      local age = now - self._caps_cached_at
+      if age >= 0 and age < CAPS_CACHE_TTL_SEC then
+        return self._caps_cache
+      end
+    end
     local core_tbl = self._core
     local dbm = g_get(core_tbl, "DBM")
     local bw = resolve_ace_event(core_tbl) ~= nil
-    bw = bw or type(g_get(core_tbl, "BigWigsLoader")) == "table" or type(g_get(core_tbl, "BigWigs")) == "table"
-    return {
+    if not bw then
+      bw = type(g_get(core_tbl, "BigWigsLoader")) == "table" or type(g_get(core_tbl, "BigWigs")) == "table"
+    end
+    local lp = self:get_local_player()
+    local has_equipped = false
+    if lp ~= nil then
+      local ok1, f1 = pcall(raw_get, lp, "get_equipped_items")
+      local ok2, f2 = pcall(raw_get, lp, "get_item_at_inventory_slot")
+      has_equipped = (ok1 and type(f1) == "function") or (ok2 and type(f2) == "function")
+    end
+    local caps = {
       core = type(core_tbl) == "table",
       object_manager = has_path(core_tbl, "object_manager.get_local_player") and has_path(core_tbl, "object_manager.get_all_objects"),
       spell_book = has_path(core_tbl, "spell_book.has_spell") and has_path(core_tbl, "spell_book.get_spell_cooldown"),
+      spell_costs = has_path(core_tbl, "spell_book.get_spell_costs"),
+      equipped_items = has_equipped,
       input = has_path(core_tbl, "input.cast_target_spell"),
       graphics_2d = has_path(core_tbl, "graphics.text_2d") and has_path(core_tbl, "graphics.rect_2d_filled"),
       graphics_los = has_path(core_tbl, "graphics.is_line_of_sight"),
@@ -174,239 +238,409 @@ function M.create_live()
       bigwigs = bw,
       cast_callback = has_path(core_tbl, "register_on_spell_cast_callback"),
     }
+    self._caps_cache = caps
+    self._caps_cached_at = now
+    self._degraded_cache = nil
+    return caps
+  end
+
+  --- Return a structured array of missing, unavailable, or degraded API capabilities.
+  function adapter:degraded_capabilities(force_refresh)
+    local caps = self:capabilities(force_refresh)
+    if self._degraded_cache ~= nil then
+      return self._degraded_cache
+    end
+    local degraded = {}
+    for i = 1, #CAP_DEGRADATION_SPECS do
+      local spec = CAP_DEGRADATION_SPECS[i]
+      if not caps[spec.key] then
+        degraded[#degraded + 1] = {
+          capability = spec.key,
+          severity = spec.severity,
+          reason = spec.reason,
+          impact = spec.impact,
+        }
+      end
+    end
+    local arr = Util.json_array(degraded)
+    self._degraded_cache = arr
+    return arr
   end
 
   function adapter:now()
-    local ok, t = pcall(function()
-      if self._core and self._core.time then return self._core.time() end
-      return nil
-    end)
-    if ok and type(t) == "number" then return t end
+    local c0 = self._core
+    if c0 and c0.time then
+      local ok, t = pcall(c0.time)
+      if ok then
+        local n = Util.safe_num(t, INVALID_NUM)
+        if n ~= INVALID_NUM then return n end
+      end
+    end
     return os.clock()
   end
 
   function adapter:game_time_ms()
-    local ok, gt = pcall(function()
-      if self._izi and self._izi.now_game_time_ms then return self._izi.now_game_time_ms() end
+    local izi0 = self._izi
+    if izi0 and izi0.now_game_time_ms then
+      local ok, gt = pcall(izi0.now_game_time_ms)
+      if ok then
+        local n = Util.safe_num(gt, INVALID_NUM)
+        if n ~= INVALID_NUM then return n end
+      end
+    end
+    local c0 = self._core
+    if c0 and c0.game_time then
       -- Per Sylvanas legacy/_api/core.lua, core.game_time() already returns milliseconds.
-      if self._core and self._core.game_time then return self._core.game_time() end
-      return nil
-    end)
-    if ok and type(gt) == "number" then return gt end
+      local ok, gt = pcall(c0.game_time)
+      if ok then
+        local n = Util.safe_num(gt, INVALID_NUM)
+        if n ~= INVALID_NUM then return n end
+      end
+    end
     return self:now() * 1000
   end
 
   function adapter:now_us()
-    local ok, us = pcall(function()
-      if self._core and self._core.cpu_ticks and self._core.cpu_ticks_per_second then
-        local cps = self._core.cpu_ticks_per_second()
-        if cps and cps > 0 then
-          return (self._core.cpu_ticks() / cps) * 1e6
+    local c0 = self._core
+    if c0 and c0.cpu_ticks and c0.cpu_ticks_per_second then
+      local ok_c, cps = pcall(c0.cpu_ticks_per_second)
+      if ok_c then
+        local cps_n = Util.safe_num(cps, 0)
+        if cps_n > 0 then
+          local ok_t, ticks = pcall(c0.cpu_ticks)
+          if ok_t then
+            local ticks_n = Util.safe_num(ticks, INVALID_NUM)
+            if ticks_n ~= INVALID_NUM then
+              return (ticks_n / cps_n) * 1e6
+            end
+          end
         end
       end
-      return nil
-    end)
-    if ok and type(us) == "number" then return us end
+    end
     return os.clock() * 1e6
   end
 
   function adapter:get_ping_ms()
-    local ok, p = pcall(function()
-      if self._core and self._core.get_ping then return self._core.get_ping() end
-      return 0
-    end)
-    if ok and type(p) == "number" then return p end
+    local c0 = self._core
+    if c0 and c0.get_ping then
+      local ok, p = pcall(c0.get_ping)
+      if ok then
+        return Util.clamp(Util.safe_num(p, 0), 0, 5000)
+      end
+    end
     return 0
   end
 
   function adapter:log(msg)
-    pcall(function()
-      if self._core and self._core.log then self._core.log(tostring(msg)) end
-    end)
+    local c0 = self._core
+    if c0 and c0.log then
+      pcall(c0.log, tostring(msg))
+    end
   end
 
   function adapter:log_warning(msg)
-    pcall(function()
-      if self._core and self._core.log_warning then
-        self._core.log_warning(tostring(msg))
-      elseif self._core and self._core.log then
-        self._core.log("[WARN] " .. tostring(msg))
+    local c0 = self._core
+    if c0 then
+      if c0.log_warning then
+        pcall(c0.log_warning, tostring(msg))
+      elseif c0.log then
+        pcall(c0.log, "[WARN] " .. tostring(msg))
       end
-    end)
+    end
   end
 
   function adapter:log_error(msg)
-    pcall(function()
-      if self._core and self._core.log_error then
-        self._core.log_error(tostring(msg))
-      elseif self._core and self._core.log_warning then
-        self._core.log_warning("[ERR] " .. tostring(msg))
+    local c0 = self._core
+    if c0 then
+      if c0.log_error then
+        pcall(c0.log_error, tostring(msg))
+      elseif c0.log_warning then
+        pcall(c0.log_warning, "[ERR] " .. tostring(msg))
       end
-    end)
+    end
   end
 
   function adapter:play_sound(fdid)
     if not fdid then return end
-    pcall(function()
-      if self._core and self._core.play_sound_by_id then
-        self._core.play_sound_by_id(fdid)
-      elseif self._core and self._core.play_sound then
-        self._core.play_sound(fdid)
+    local c0 = self._core
+    if c0 then
+      if c0.play_sound_by_id then
+        pcall(c0.play_sound_by_id, fdid)
+      elseif c0.play_sound then
+        pcall(c0.play_sound, fdid)
       end
-    end)
+    end
   end
 
   function adapter:get_local_player()
-    local ok, lp = pcall(function()
-      if self._izi and self._izi.me then
-        local m = self._izi.me()
-        if m then return m end
+    local lp = nil
+    local izi0 = self._izi
+    if izi0 and izi0.me then
+      local ok, m = pcall(izi0.me)
+      if ok and m then lp = m end
+    end
+    if not lp then
+      local om = self._core and self._core.object_manager
+      if om and om.get_local_player then
+        local ok, m = pcall(om.get_local_player)
+        if ok and m then lp = m end
       end
-      if self._core and self._core.object_manager and self._core.object_manager.get_local_player then
-        return self._core.object_manager.get_local_player()
+    end
+    if lp ~= nil then
+      local valid = Util.safe_method(lp, "is_valid", INVALID_NUM)
+      if valid == INVALID_NUM then
+        local ok_has, fn = pcall(raw_get, lp, "is_valid")
+        if ok_has and fn == nil then
+          return lp
+        end
+        return nil
       end
-      return nil
-    end)
-    if ok and lp then
-      local vok, valid = pcall(function() return (not lp.is_valid) or lp:is_valid() end)
-      if vok and valid then return lp end
+      if valid then return lp end
     end
     return nil
   end
 
   function adapter:get_all_objects()
-    local ok, objs = pcall(function()
-      if self._core and self._core.object_manager and self._core.object_manager.get_all_objects then
-        return self._core.object_manager.get_all_objects()
-      end
-      return {}
-    end)
-    return (ok and type(objs) == "table") and objs or {}
+    local om = self._core and self._core.object_manager
+    if om and om.get_all_objects then
+      local ok, objs = pcall(om.get_all_objects)
+      if ok and type(objs) == "table" then return objs end
+    end
+    return {}
   end
 
   function adapter:get_ts_targets()
-    local ok, list = pcall(function()
-      if self._izi and self._izi.get_ts_targets then
-        return self._izi.get_ts_targets()
-      end
-      if self._target_selector and self._target_selector.get_targets then
-        return self._target_selector:get_targets(10)
-      end
-      return nil
-    end)
-    if ok and type(list) == "table" and #list > 0 then
-      return list
+    local izi0 = self._izi
+    if izi0 and izi0.get_ts_targets then
+      local ok, list = pcall(izi0.get_ts_targets)
+      if ok and type(list) == "table" and #list > 0 then return list end
+    end
+    local ts = self._target_selector
+    if ts and ts.get_targets then
+      local ok, list = pcall(ts.get_targets, ts, 10)
+      if ok and type(list) == "table" and #list > 0 then return list end
     end
     return nil
   end
 
   function adapter:get_specialization_id(me)
-    local ok, sid = pcall(function()
-      if me and me.get_specialization_id then
-        local s = me:get_specialization_id()
-        if s and s > 0 then return s end
-      end
-      if self._core and self._core.spell_book and self._core.spell_book.get_specialization_id then
-        return self._core.spell_book.get_specialization_id()
-      end
-      return 0
-    end)
-    return (ok and type(sid) == "number") and sid or 0
+    local s = Util.safe_method(me, "get_specialization_id", nil)
+    local sn = Util.safe_num(s, 0)
+    if sn > 0 then return sn end
+    local sb = self._core and self._core.spell_book
+    if sb and sb.get_specialization_id then
+      local ok, sid = pcall(sb.get_specialization_id)
+      if ok then return Util.safe_num(sid, 0) end
+    end
+    return 0
   end
 
+  --- Returns GCD duration in seconds, clamped to [0.5, 5.0] with fallback 1.0.
   function adapter:get_global_cooldown(me)
-    local ok, g = pcall(function()
-      if me and me.gcd then
-        local v = me:gcd()
-        if type(v) == "number" and v > 0 then return v end
+    local v = Util.safe_num(Util.safe_method(me, "gcd", nil), 0)
+    if v > 0 then
+      return Util.clamp(v, 0.5, 5.0)
+    end
+    local sb = self._core and self._core.spell_book
+    if sb and sb.get_global_cooldown then
+      local ok, g = pcall(sb.get_global_cooldown)
+      if ok then
+        local gn = Util.safe_num(g, 0)
+        if gn > 0 then
+          return Util.clamp(gn, 0.5, 5.0)
+        end
       end
-      if self._core and self._core.spell_book and self._core.spell_book.get_global_cooldown then
-        return self._core.spell_book.get_global_cooldown()
-      end
-      return 1.0
-    end)
-    return (ok and type(g) == "number" and g > 0) and g or 1.0
+    end
+    return 1.0
   end
 
   function adapter:has_spell(spell_id)
-    local ok, res = pcall(function()
-      if self._core and self._core.spell_book then
-        if self._core.spell_book.has_spell and self._core.spell_book.has_spell(spell_id) then
-          return true
-        end
-        if self._core.spell_book.is_spell_learned and self._core.spell_book.is_spell_learned(spell_id) then
-          return true
-        end
+    local sb = self._core and self._core.spell_book
+    if sb then
+      if sb.has_spell then
+        local ok, res = pcall(sb.has_spell, spell_id)
+        if ok and res then return true end
       end
-      if self._spell_helper and self._spell_helper.has_spell_equipped then
-        return self._spell_helper:has_spell_equipped(spell_id) == true
+      if sb.is_spell_learned then
+        local ok, res = pcall(sb.is_spell_learned, spell_id)
+        if ok and res then return true end
       end
-      return false
-    end)
-    return ok and res == true
+    end
+    local res = Util.safe_method1(self._spell_helper, "has_spell_equipped", spell_id, false)
+    return res == true
   end
 
   function adapter:is_spell_learned(spell_id)
-    local ok, res = pcall(function()
-      if self._core and self._core.spell_book and self._core.spell_book.is_spell_learned then
-        return self._core.spell_book.is_spell_learned(spell_id) == true
-      end
-      return self:has_spell(spell_id)
-    end)
-    return ok and res == true
+    local sb = self._core and self._core.spell_book
+    if sb and sb.is_spell_learned then
+      local ok, res = pcall(sb.is_spell_learned, spell_id)
+      if ok then return res == true end
+      return false
+    end
+    return self:has_spell(spell_id)
   end
 
   function adapter:get_spell_cooldown(spell_id)
-    local ok, cd = pcall(function()
-      if self._core and self._core.spell_book and self._core.spell_book.get_spell_cooldown then
-        return self._core.spell_book.get_spell_cooldown(spell_id)
+    local sb = self._core and self._core.spell_book
+    if sb and sb.get_spell_cooldown then
+      local ok, cd = pcall(sb.get_spell_cooldown, spell_id)
+      if ok then
+        local cdn = Util.safe_num(cd, 0)
+        if cdn > 0 then return cdn end
       end
-      return 0
-    end)
-    return (ok and type(cd) == "number" and cd > 0) and cd or 0
+    end
+    return 0
   end
 
   function adapter:get_spell_charges(spell_id)
-    local ok, cur, maxc = pcall(function()
-      if self._core and self._core.spell_book and self._core.spell_book.get_spell_charge then
-        local c1 = self._core.spell_book.get_spell_charge(spell_id) or 0
-        local c2 = (self._core.spell_book.get_spell_charge_max and self._core.spell_book.get_spell_charge_max(spell_id)) or 1
-        return c1, c2
+    local sb = self._core and self._core.spell_book
+    if sb and sb.get_spell_charge then
+      local ok1, c1 = pcall(sb.get_spell_charge, spell_id)
+      if ok1 then
+        local cur = math.max(0, Util.safe_num(c1, 0))
+        local maxc = 1
+        if sb.get_spell_charge_max then
+          local ok2, c2 = pcall(sb.get_spell_charge_max, spell_id)
+          if ok2 then
+            local mn = Util.safe_num(c2, 0)
+            if mn > 0 then maxc = mn end
+          end
+        end
+        return cur, maxc
       end
-      local ready = self:get_spell_cooldown(spell_id) <= 0.1
-      return ready and 1 or 0, 1
-    end)
-    if ok then return cur or 0, maxc or 1 end
-    return 0, 1
+      return 0, 1
+    end
+    local ready = self:get_spell_cooldown(spell_id) <= 0.1
+    return ready and 1 or 0, 1
   end
 
   function adapter:get_spell_name(spell_id)
-    local ok, n = pcall(function()
-      if self._core and self._core.spell_book and self._core.spell_book.get_spell_name then
-        return self._core.spell_book.get_spell_name(spell_id)
-      end
-      return nil
-    end)
-    if ok and type(n) == "string" and n ~= "" then return n end
+    local sb = self._core and self._core.spell_book
+    if sb and sb.get_spell_name then
+      local ok, n = pcall(sb.get_spell_name, spell_id)
+      if ok and type(n) == "string" and n ~= "" then return n end
+    end
     return nil
   end
 
   function adapter:get_spell_cost(spell_id)
-    local ok, costs = pcall(function()
-      if self._core and self._core.spell_book and self._core.spell_book.get_spell_costs then
-        return self._core.spell_book.get_spell_costs(spell_id)
-      end
+    local sb = self._core and self._core.spell_book
+    if sb and sb.get_spell_costs then
+      local ok, costs = pcall(sb.get_spell_costs, spell_id)
+      if ok and type(costs) == "table" then return costs end
+    end
+    return nil
+  end
+
+  local function extract_cost_value(entry, power_type)
+    if not is_indexable(entry) then
       return nil
-    end)
-    return (ok and type(costs) == "table") and costs or nil
+    end
+    local ok_ct, raw_ct = pcall(raw_get, entry, "cost_type")
+    if not ok_ct then
+      return nil
+    end
+    local ct = Util.safe_num(raw_ct, INVALID_NUM)
+    if power_type ~= nil and ct ~= power_type then
+      return nil
+    end
+    local ok_c, raw_c = pcall(raw_get, entry, "cost")
+    if ok_c then
+      local c = Util.safe_num(raw_c, INVALID_NUM)
+      if c ~= INVALID_NUM and c >= 0 then
+        return c
+      end
+    end
+    local ok_mc, raw_mc = pcall(raw_get, entry, "min_cost")
+    if ok_mc then
+      local mc = Util.safe_num(raw_mc, INVALID_NUM)
+      if mc ~= INVALID_NUM and mc >= 0 then
+        return mc
+      end
+    end
+    return nil
+  end
+
+  --- Query documented `core.spell_book.get_spell_costs(spell_id)` for `power_type`
+  --- (or first matching entry when `power_type` is nil). Returns `fallback` when absent.
+  function adapter:get_spell_resource_cost(spell_id, power_type, fallback)
+    if not spell_id then
+      return fallback
+    end
+    local costs = self:get_spell_cost(spell_id)
+    if type(costs) ~= "table" then
+      return fallback
+    end
+    for i = 1, #costs do
+      local val = extract_cost_value(costs[i], power_type)
+      if val ~= nil then
+        return val
+      end
+    end
+    if #costs == 0 then
+      local val = extract_cost_value(costs, power_type)
+      if val ~= nil then
+        return val
+      end
+    end
+    return fallback
+  end
+
+  --- Query documented `game_object:get_equipped_items()` (falling back to
+  --- `get_item_at_inventory_slot(1..19)`). Returns `{ [slot_id] = item_id }`.
+  function adapter:get_equipped_item_ids(me)
+    local out = {}
+    if me == nil then
+      return out
+    end
+    local items = Util.safe_method(me, "get_equipped_items", nil)
+    local found = false
+    if type(items) == "table" then
+      for _, info in pairs(items) do
+        if is_indexable(info) then
+          local ok_s, raw_slot = pcall(raw_get, info, "slot_id")
+          local ok_o, obj = pcall(raw_get, info, "object")
+          local slot_id = 0
+          if ok_s then slot_id = Util.safe_num(raw_slot, 0) end
+          local item_id = 0
+          if ok_o and obj ~= nil then
+            item_id = Util.safe_num(Util.safe_method(obj, "get_item_id", nil), 0)
+          end
+          if slot_id > 0 and item_id > 0 then
+            out[slot_id] = item_id
+            found = true
+          end
+        end
+      end
+    end
+    if not found then
+      local ok_fn, slot_fn = pcall(raw_get, me, "get_item_at_inventory_slot")
+      if ok_fn and type(slot_fn) == "function" then
+        for slot = 1, 19 do
+          local ok_info, info = pcall(slot_fn, me, slot)
+          if ok_info and is_indexable(info) then
+            local ok_o, obj = pcall(raw_get, info, "object")
+            if ok_o and obj ~= nil then
+              local item_id = Util.safe_num(Util.safe_method(obj, "get_item_id", nil), 0)
+              if item_id > 0 then
+                out[slot] = item_id
+              end
+            end
+          end
+        end
+      end
+    end
+    return out
   end
 
   function adapter:get_izi_spell(id_or_list)
-    if not (self._izi and self._izi.spell) then
+    local izi_spell_fn = self._izi and self._izi.spell
+    if not izi_spell_fn then
       return nil
     end
+    local is_list = type(id_or_list) == "table"
     local key
-    if type(id_or_list) == "table" then
+    if is_list then
       key = table.concat(id_or_list, ",")
     else
       key = tostring(id_or_list)
@@ -414,94 +648,99 @@ function M.create_live()
     if self._spell_cache[key] ~= nil then
       return self._spell_cache[key] or nil
     end
-    local ok, sp = pcall(function()
-      if type(id_or_list) == "table" then
-        local unpack_fn = table.unpack or unpack
-        return self._izi.spell(unpack_fn(id_or_list))
-      end
-      return self._izi.spell(id_or_list)
-    end)
-    self._spell_cache[key] = (ok and sp) or false
-    return (ok and sp) or nil
+    local ok, sp
+    if is_list then
+      ok, sp = pcall(izi_spell_fn, unpack_fn(id_or_list))
+    else
+      ok, sp = pcall(izi_spell_fn, id_or_list)
+    end
+    if ok and sp then
+      self._spell_cache[key] = sp
+      return sp
+    end
+    self._spell_cache[key] = false
+    return nil
   end
 
   function adapter:is_line_of_sight(a, b)
     if not (a and b) then return true end
-    local ok, res = pcall(function()
-      if self._core and self._core.graphics and self._core.graphics.is_line_of_sight then
-        return self._core.graphics.is_line_of_sight(a, b)
-      end
+    local gfx = self._core and self._core.graphics
+    if gfx and gfx.is_line_of_sight then
+      local ok, res = pcall(gfx.is_line_of_sight, a, b)
+      if ok then return res ~= false end
       return true
-    end)
-    return not ok or res ~= false
+    end
+    return true
   end
 
   function adapter:get_incoming_damage(unit, window_sec)
     if not unit then return 0, 0, 0 end
-    local ok, inc, phys, mag = pcall(function()
-      if self._health_prediction and self._health_prediction.get_incoming_damage then
-        local total = self._health_prediction:get_incoming_damage(unit, window_sec or 3.0) or 0
-        local p, m = 0, 0
-        if self._health_prediction.get_damage_types then
-          local dt = self._health_prediction:get_damage_types(unit, window_sec or 3.0)
-          if type(dt) == "table" then
-            if type(dt.physical_damage) == "table" then
-              for _, v in ipairs(dt.physical_damage) do p = p + (tonumber(v) or 0) end
-            end
-            if type(dt.magical_damage) == "table" then
-              for _, v in ipairs(dt.magical_damage) do m = m + (tonumber(v) or 0) end
-            end
+    local hp = self._health_prediction
+    if not (hp and hp.get_incoming_damage) then
+      return 0, 0, 0
+    end
+    local w = window_sec or 3.0
+    local ok, total = pcall(hp.get_incoming_damage, hp, unit, w)
+    if not ok then
+      return 0, 0, 0
+    end
+    local inc = math.max(0, Util.safe_num(total, 0))
+    local p, m = 0, 0
+    if hp.get_damage_types then
+      local ok_dt, dt = pcall(hp.get_damage_types, hp, unit, w)
+      if ok_dt and type(dt) == "table" then
+        if type(dt.physical_damage) == "table" then
+          for i = 1, #dt.physical_damage do
+            p = p + math.max(0, Util.safe_num(tonumber(dt.physical_damage[i]), 0))
           end
         end
-        return total, p, m
+        if type(dt.magical_damage) == "table" then
+          for i = 1, #dt.magical_damage do
+            m = m + math.max(0, Util.safe_num(tonumber(dt.magical_damage[i]), 0))
+          end
+        end
       end
-      return 0, 0, 0
-    end)
-    if ok then return inc or 0, phys or 0, mag or 0 end
-    return 0, 0, 0
+    end
+    return inc, p, m
   end
 
   function adapter:is_defensive_allowed()
-    local ok, allowed = pcall(function()
-      if self._plugin_helper and self._plugin_helper.is_defensive_allowed then
-        return self._plugin_helper:is_defensive_allowed()
-      end
+    local ph = self._plugin_helper
+    if ph and ph.is_defensive_allowed then
+      local ok, allowed = pcall(ph.is_defensive_allowed, ph)
+      if ok then return allowed ~= false end
       return true
-    end)
-    return (not ok) or (allowed ~= false)
+    end
+    return true
   end
 
   function adapter:set_defensive_block_time(sec)
-    pcall(function()
-      if self._plugin_helper and self._plugin_helper.set_defensive_block_time then
-        self._plugin_helper:set_defensive_block_time(sec)
-      end
-    end)
+    local ph = self._plugin_helper
+    if ph and ph.set_defensive_block_time then
+      pcall(ph.set_defensive_block_time, ph, sec)
+    end
   end
 
   function adapter:is_tank(unit)
     if not unit then return false end
-    local ok, res = pcall(function()
-      if self._unit_helper and self._unit_helper.is_tank then
-        return self._unit_helper:is_tank(unit) == true
-      end
-      if unit.get_group_role and self._enums and self._enums.group_role then
-        return unit:get_group_role() == self._enums.group_role.TANK
-      end
+    local uh = self._unit_helper
+    if uh and uh.is_tank then
+      local ok, res = pcall(uh.is_tank, uh, unit)
+      if ok then return res == true end
       return false
-    end)
-    return ok and res == true
+    end
+    local gr_enum = self._enums and self._enums.group_role
+    if gr_enum and gr_enum.TANK ~= nil then
+      local role = Util.safe_method(unit, "get_group_role", nil)
+      return role == gr_enum.TANK
+    end
+    return false
   end
 
   function adapter:is_dummy(unit)
     if not unit then return false end
-    local ok, res = pcall(function()
-      if self._unit_helper and self._unit_helper.is_dummy then
-        return self._unit_helper:is_dummy(unit) == true
-      end
-      return false
-    end)
-    return ok and res == true
+    local res = Util.safe_method1(self._unit_helper, "is_dummy", unit, false)
+    return res == true
   end
 
   function adapter:get_instance_context()
@@ -513,14 +752,28 @@ function M.create_live()
       map_id = 0,
       kind = "open_world",
     }
-    pcall(function()
-      local c0 = self._core
-      if not c0 then return end
-      if c0.get_instance_id then ctx.instance_id = c0.get_instance_id() or 0 end
-      if c0.get_instance_name then ctx.instance_name = c0.get_instance_name() or "" end
-      if c0.get_difficulty_id then ctx.difficulty_id = c0.get_difficulty_id() or 0 end
-      if c0.get_keystone_level then ctx.keystone_level = c0.get_keystone_level() or 0 end
-      if c0.get_map_id then ctx.map_id = c0.get_map_id() or 0 end
+    local c0 = self._core
+    if c0 then
+      if c0.get_instance_id then
+        local ok, v = pcall(c0.get_instance_id)
+        if ok then ctx.instance_id = Util.safe_num(v, 0) end
+      end
+      if c0.get_instance_name then
+        local ok, v = pcall(c0.get_instance_name)
+        if ok and type(v) == "string" then ctx.instance_name = v end
+      end
+      if c0.get_difficulty_id then
+        local ok, v = pcall(c0.get_difficulty_id)
+        if ok then ctx.difficulty_id = Util.safe_num(v, 0) end
+      end
+      if c0.get_keystone_level then
+        local ok, v = pcall(c0.get_keystone_level)
+        if ok then ctx.keystone_level = Util.safe_num(v, 0) end
+      end
+      if c0.get_map_id then
+        local ok, v = pcall(c0.get_map_id)
+        if ok then ctx.map_id = Util.safe_num(v, 0) end
+      end
       if ctx.keystone_level > 0 then
         ctx.kind = "mythic_plus"
       elseif ctx.instance_id > 0 then
@@ -531,32 +784,33 @@ function M.create_live()
           ctx.kind = "dungeon"
         end
       end
-    end)
+    end
     return ctx
   end
 
   function adapter:get_time_to_die_unit(unit)
     if not unit then return 999 end
-    local ok, ttd = pcall(function()
-      if unit.time_to_die then return unit:time_to_die() end
-      if unit.get_time_to_death then return unit:get_time_to_death() end
-      return nil
-    end)
-    if ok and type(ttd) == "number" and ttd > 0 and ttd < 9999 then
-      return ttd
+    local ttd = Util.safe_method(unit, "time_to_die", INVALID_NUM)
+    if ttd == INVALID_NUM or ttd == nil then
+      ttd = Util.safe_method(unit, "get_time_to_death", INVALID_NUM)
+    end
+    local n = Util.safe_num(ttd, 0)
+    if n > 0 and n < 9999 then
+      return n
     end
     return nil
   end
 
   function adapter:get_time_to_die_global()
-    local ok, ttd = pcall(function()
-      if self._izi and self._izi.get_time_to_die_global then
-        return self._izi.get_time_to_die_global()
+    local izi0 = self._izi
+    if izi0 and izi0.get_time_to_die_global then
+      local ok, ttd = pcall(izi0.get_time_to_die_global)
+      if ok then
+        local n = Util.safe_num(ttd, 0)
+        if n > 0 and n < 9999 then
+          return n
+        end
       end
-      return nil
-    end)
-    if ok and type(ttd) == "number" and ttd > 0 and ttd < 9999 then
-      return ttd
     end
     return nil
   end
@@ -564,64 +818,58 @@ function M.create_live()
   function adapter:cast_spell(spell_id_or_list, target, reason, opts)
     local sp = self:get_izi_spell(spell_id_or_list)
     if sp and sp.cast_safe then
-      local ok, res = pcall(function()
-        return sp:cast_safe(target, reason or "", opts)
-      end)
+      local ok, res = pcall(sp.cast_safe, sp, target, reason or "", opts)
       if ok and res then
         return true
       end
     end
     local sid = type(spell_id_or_list) == "table" and spell_id_or_list[1] or spell_id_or_list
     if not sid then return false end
-    local ok, res = pcall(function()
-      if self._core and self._core.input and self._core.input.cast_target_spell then
-        local me = self:get_local_player()
-        return self._core.input.cast_target_spell(sid, target or me) == true
-      end
-      return false
-    end)
-    return ok and res == true
+    local inp = self._core and self._core.input
+    if inp and inp.cast_target_spell then
+      local me = self:get_local_player()
+      local ok, res = pcall(inp.cast_target_spell, sid, target or me)
+      if ok then return res == true end
+    end
+    return false
   end
 
   function adapter:use_item(item_id)
     if not item_id then return false end
-    local ok, res = pcall(function()
-      if self._core and self._core.input and self._core.input.use_item then
-        return self._core.input.use_item(item_id) == true
-      end
-      return false
-    end)
-    return ok and res == true
+    local inp = self._core and self._core.input
+    if inp and inp.use_item then
+      local ok, res = pcall(inp.use_item, item_id)
+      if ok then return res == true end
+    end
+    return false
   end
 
   function adapter:read_data_file(rel_path)
-    local ok, data = pcall(function()
-      if self._core and self._core.read_data_file then
-        return self._core.read_data_file(rel_path)
+    local c0 = self._core
+    if c0 and c0.read_data_file then
+      local ok, data = pcall(c0.read_data_file, rel_path)
+      if ok and type(data) == "string" and #data > 0 then
+        return data
       end
-      return nil
-    end)
-    if ok and type(data) == "string" and #data > 0 then
-      return data
     end
     return nil
   end
 
   function adapter:write_data_file(rel_path, content, folder_rel)
-    if not (self._core and self._core.write_data_file) then
+    local c0 = self._core
+    if not (c0 and c0.write_data_file) then
       return false
     end
-    local ok, wrote = pcall(function()
-      if folder_rel and self._core.create_data_folder then
-        self._core.create_data_folder(folder_rel)
-      end
-      if self._core.create_data_file then
-        self._core.create_data_file(rel_path)
-      end
-      local res = self._core.write_data_file(rel_path, content)
-      return res ~= false
-    end)
-    return ok and wrote == true
+    if folder_rel and c0.create_data_folder then
+      local ok_d = pcall(c0.create_data_folder, folder_rel)
+      if not ok_d then return false end
+    end
+    if c0.create_data_file then
+      local ok_f = pcall(c0.create_data_file, rel_path)
+      if not ok_f then return false end
+    end
+    local ok, res = pcall(c0.write_data_file, rel_path, content)
+    return ok and res ~= false
   end
 
   function adapter:register_addon_bridges(on_timer_start, on_timer_stop, on_message)
@@ -660,13 +908,12 @@ function M.create_live()
   end
 
   function adapter:is_key_pressed(vk)
-    local ok, down = pcall(function()
-      if self._core and self._core.input and self._core.input.is_key_pressed then
-        return self._core.input.is_key_pressed(vk) == true
-      end
-      return false
-    end)
-    return ok and down == true
+    local inp = self._core and self._core.input
+    if inp and inp.is_key_pressed then
+      local ok, down = pcall(inp.is_key_pressed, vk)
+      if ok then return down == true end
+    end
+    return false
   end
 
   return adapter

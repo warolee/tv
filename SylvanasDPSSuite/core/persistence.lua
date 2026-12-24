@@ -1,6 +1,6 @@
 --[[ SylvanasDPSSuite — core/persistence.lua
      Sandboxed persistence to `scripts_data/SylvanasDPSSuite/user_settings.lua`.
-     Uses text-only `load(text, name, "t", {})` and schema migrations. ]]
+     Uses pure-data `Util.parse_lua_data` (no code execution) and schema migrations. ]]
 
 local Util   = require("core/util")
 local Config = require("core/config")

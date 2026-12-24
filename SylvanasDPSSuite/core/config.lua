@@ -8,7 +8,7 @@ local Util = require("core/util")
 local M = {}
 
 M.SUITE_NAME    = "SylvanasDPSSuite"
-M.SUITE_VERSION = "1.0.1"
+M.SUITE_VERSION = "1.1.0"
 M.BUILD_TAG     = "midnight-12.1.7"
 
 function M.default_config()
@@ -117,6 +117,8 @@ function M.default_config()
         darkestNightSevenCp = true,
         thistleTeaAutoPct = 30,
         minFinisherCp = 5,
+        causticSpatterRouting = true,
+        tierSetOverride = "auto",        -- "auto" | "none" | "mid1_2pc" | "mid1_4pc" | "mid2_2pc" | "mid2_4pc"
       },
     },
   }
@@ -265,6 +267,19 @@ function M.apply_profile(cfg, profile_id)
   return true
 end
 
+M.TIER_SET_OVERRIDES = {
+  auto = true,
+  none = true,
+  mid1_2pc = true,
+  mid1_4pc = true,
+  mid2_2pc = true,
+  mid2_4pc = true,
+}
+
+local ENUM_FIELDS = {
+  ["config.specs.rogue_assassination.tierSetOverride"] = M.TIER_SET_OVERRIDES,
+}
+
 local function validate_node(schema, incoming, path)
   if type(incoming) ~= "table" then
     return false, path .. " must be a table"
@@ -279,16 +294,25 @@ local function validate_node(schema, incoming, path)
       if et == "number" and (v ~= v or v == math.huge or v == -math.huge) then
         return false, string.format("%s.%s must be finite", path, tostring(k))
       end
+      local field_path = path .. "." .. tostring(k)
+      local allowed = ENUM_FIELDS[field_path]
+      if allowed and not allowed[v] then
+        return false, string.format("%s invalid enum value '%s'", field_path, tostring(v))
+      end
       if et == "table" and not Util.is_array(expected) then
-        local ok, err = validate_node(expected, v, path .. "." .. tostring(k))
+        local ok, err = validate_node(expected, v, field_path)
         if not ok then return false, err end
       elseif et == "table" and Util.is_array(expected) then
         if #v == 0 then
-          return false, string.format("%s.%s must be a non-empty array", path, tostring(k))
+          return false, string.format("%s must be a non-empty array", field_path)
         end
         for i = 1, #v do
-          if type(v[i]) ~= type(expected[1]) then
-            return false, string.format("%s.%s[%d] expected %s", path, tostring(k), i, type(expected[1]))
+          local elem = v[i]
+          if type(elem) ~= type(expected[1]) then
+            return false, string.format("%s[%d] expected %s", field_path, i, type(expected[1]))
+          end
+          if type(elem) == "number" and (elem ~= elem or elem == math.huge or elem == -math.huge) then
+            return false, string.format("%s[%d] must be finite", field_path, i)
           end
         end
       end
