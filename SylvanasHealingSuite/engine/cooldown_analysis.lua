@@ -131,6 +131,9 @@ local function default_align_category(cd_cat)
   return "any"
 end
 
+local WATCHED_CACHE_TTL_SEC = 2.0
+local LEARNED_CACHE_TTL_SEC = 5.0
+
 function M.new()
   local inst = {
     _stats = {},
@@ -139,6 +142,13 @@ function M.new()
     _last_in_combat = false,
     _combat_elapsed_sec = 0,
     _result = nil,
+    _watched_cache = nil,
+    _watched_cached_at = nil,
+    _watched_spec_key = nil,
+    _learned_cache = {},
+    _learned_cached_at = nil,
+    _learned_adapter = nil,
+    _name_cache = {},
   }
 
   function inst:reset()
@@ -147,6 +157,13 @@ function M.new()
     self._last_in_combat = false
     self._combat_elapsed_sec = 0
     self._result = nil
+    self._watched_cache = nil
+    self._watched_cached_at = nil
+    self._watched_spec_key = nil
+    clear_table(self._learned_cache)
+    self._learned_cached_at = nil
+    self._learned_adapter = nil
+    clear_table(self._name_cache)
   end
 
   function inst:on_combat_change(in_combat, _now)
@@ -170,6 +187,11 @@ function M.new()
       clear_table(self._stats)
       self._combat_elapsed_sec = 0
       self._active_spec_id = spec_key
+      self._watched_cache = nil
+      self._watched_cached_at = nil
+      self._watched_spec_key = nil
+      clear_table(self._learned_cache)
+      self._learned_cached_at = nil
     end
 
     local dt = 0
@@ -193,8 +215,24 @@ function M.new()
     local prof = (type(cfg) == "table" and type(cfg.profiles) == "table" and cfg.profiles[profile_name]) or nil
     local default_hold_ttd = math.max(0, Util.safe_num(prof and prof.cooldownHoldTtdSec, 10))
 
-    local ctx = { combat = combat, encounter = encounter, cfg = cfg, adapter = adapter }
-    local watched = normalize_watched_list(active_spec, ctx)
+    local watched = self._watched_cache
+    if watched == nil or self._watched_spec_key ~= spec_key
+        or self._watched_cached_at == nil or now < self._watched_cached_at
+        or (now - self._watched_cached_at) >= WATCHED_CACHE_TTL_SEC then
+      local ctx = { combat = combat, encounter = encounter, cfg = cfg, adapter = adapter }
+      watched = normalize_watched_list(active_spec, ctx)
+      self._watched_cache = watched
+      self._watched_cached_at = now
+      self._watched_spec_key = spec_key
+    end
+
+    if self._learned_adapter ~= adapter or self._learned_cached_at == nil
+        or now < self._learned_cached_at or (now - self._learned_cached_at) >= LEARNED_CACHE_TTL_SEC then
+      clear_table(self._learned_cache)
+      self._learned_adapter = adapter
+      self._learned_cached_at = now
+    end
+
     local entries = {}
     local by_id = {}
     local available_count = 0
@@ -213,12 +251,18 @@ function M.new()
       local sname = w.name
 
       if adapter ~= nil then
-        if type(adapter.has_spell) == "function" then
-          local ok_l, res_l = pcall(adapter.has_spell, adapter, sid)
-          learned = (ok_l and res_l == true)
-        elseif type(adapter.is_spell_learned) == "function" then
-          local ok_l, res_l = pcall(adapter.is_spell_learned, adapter, sid)
-          learned = (ok_l and res_l == true)
+        local cached_l = self._learned_cache[sid]
+        if cached_l ~= nil then
+          learned = cached_l
+        else
+          if type(adapter.has_spell) == "function" then
+            local ok_l, res_l = pcall(adapter.has_spell, adapter, sid)
+            learned = (ok_l and res_l == true)
+          elseif type(adapter.is_spell_learned) == "function" then
+            local ok_l, res_l = pcall(adapter.is_spell_learned, adapter, sid)
+            learned = (ok_l and res_l == true)
+          end
+          self._learned_cache[sid] = learned
         end
         if type(adapter.get_spell_cooldown) == "function" then
           local ok_c, cd = pcall(adapter.get_spell_cooldown, adapter, sid)
@@ -237,9 +281,17 @@ function M.new()
           cur_charges = (rem_cd <= 0.1) and 1 or 0
           max_charges = 1
         end
-        if sname == "" and type(adapter.get_spell_name) == "function" then
-          local ok_sn, sn = pcall(adapter.get_spell_name, adapter, sid)
-          if ok_sn and type(sn) == "string" then sname = sn end
+        if sname == "" then
+          local cached_n = self._name_cache[sid]
+          if cached_n ~= nil then
+            sname = cached_n
+          elseif type(adapter.get_spell_name) == "function" then
+            local ok_sn, sn = pcall(adapter.get_spell_name, adapter, sid)
+            if ok_sn and type(sn) == "string" and sn ~= "" then
+              sname = sn
+              self._name_cache[sid] = sn
+            end
+          end
         end
       end
       if sname == "" then

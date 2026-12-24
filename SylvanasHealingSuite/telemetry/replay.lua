@@ -1,0 +1,544 @@
+--[[ SylvanasHealingSuite — telemetry/replay.lua
+     Deterministic pure-data recording serialization/deserialization via
+     Util.parse_lua_data (ZERO load/loadstring), canonical trace builder,
+     snapshot replay harness (injectable step_fn or default Mistweaver +
+     all 8 engine modules), and deep structural equality comparator.
+     Strictly informational / manual-control only (zero cast APIs).
+     Compatible with Lua 5.1 / LuaJIT 2.1 AND Lua 5.4. ]]
+
+local Util = require("core/util")
+local Config = require("core/config")
+
+local M = {}
+
+local DEFAULT_MAX_BYTES = 524288
+local DEFAULT_MAX_DEPTH = 24
+local DEFAULT_MAX_ENTRIES = 16384
+local DEFAULT_TOL = 1e-9
+
+local function is_finite(v)
+  return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+local function copy_string_array(src)
+  local out = {}
+  if type(src) ~= "table" then
+    return out
+  end
+  for i = 1, #src do
+    local v = src[i]
+    if v ~= nil then
+      out[#out + 1] = tostring(v)
+    end
+  end
+  return out
+end
+
+local function copy_rejected(src)
+  local out = {}
+  if type(src) ~= "table" then
+    return out
+  end
+  for i = 1, #src do
+    local item = src[i]
+    if type(item) == "table" then
+      out[#out + 1] = {
+        action_id = tostring(item.action_id or "unknown"),
+        spell_id = math.floor(Util.safe_num(item.spell_id, 0)),
+        spell_name = tostring(item.spell_name or ""),
+        reason = tostring(item.reason or ""),
+      }
+    elseif type(item) == "string" then
+      out[#out + 1] = {
+        action_id = item,
+        spell_id = 0,
+        spell_name = "",
+        reason = "",
+      }
+    end
+  end
+  return out
+end
+
+local function sanitize_pure_data(v, depth, seen)
+  depth = depth or 0
+  if depth > DEFAULT_MAX_DEPTH then
+    return nil
+  end
+  local tv = type(v)
+  if tv == "nil" or tv == "boolean" or tv == "string" then
+    return v
+  end
+  if tv == "number" then
+    if not is_finite(v) then
+      return 0
+    end
+    return v
+  end
+  if tv ~= "table" then
+    return nil
+  end
+  seen = seen or {}
+  if seen[v] then
+    return nil
+  end
+  seen[v] = true
+  local out = {}
+  if Util.is_array(v) then
+    for i = 1, #v do
+      local sv = sanitize_pure_data(v[i], depth + 1, seen)
+      if sv ~= nil then
+        out[#out + 1] = sv
+      end
+    end
+  else
+    local keys = Util.table_keys_sorted(v)
+    for i = 1, #keys do
+      local k = keys[i]
+      local kt = type(k)
+      if kt == "string" or kt == "number" or kt == "boolean" then
+        local sv = sanitize_pure_data(v[k], depth + 1, seen)
+        if sv ~= nil then
+          out[k] = sv
+        end
+      end
+    end
+  end
+  seen[v] = nil
+  return out
+end
+
+--- Serialize a recording table deterministically as pure-data Lua text.
+function M.serialize_recording(records)
+  if type(records) ~= "table" then
+    return nil, "records must be a table"
+  end
+  local clean = sanitize_pure_data(records, 0, {})
+  return Util.serialize_lua(clean), nil
+end
+
+--- Parse a pure-data Lua recording string without load/loadstring.
+--- Rejects binary bytecode, functions, metatables, loops, and excess depth.
+function M.deserialize_recording(text, opts)
+  if type(text) ~= "string" or text == "" then
+    return nil, "recording text must be a non-empty string"
+  end
+  local o = (type(opts) == "table") and opts or {}
+  local parse_opts = {
+    max_bytes = Util.safe_num(o.max_bytes, DEFAULT_MAX_BYTES),
+    max_depth = Util.safe_num(o.max_depth, DEFAULT_MAX_DEPTH),
+    max_entries = Util.safe_num(o.max_entries, DEFAULT_MAX_ENTRIES),
+  }
+  local data, err = Util.parse_lua_data(text, parse_opts)
+  if err ~= nil then
+    return nil, err
+  end
+  if type(data) ~= "table" then
+    return nil, "recording payload must be a table"
+  end
+  return data, nil
+end
+
+--- Build a canonical, deterministic pure-data trace entry from a step result.
+function M.build_trace_entry(i, t_val, analysis_or_rec)
+  local src = (type(analysis_or_rec) == "table") and analysis_or_rec or {}
+  local rec = (type(src.rec) == "table") and src.rec
+    or ((type(src.recommendation) == "table") and src.recommendation or src)
+  local diag = (type(rec.mistweaver_diag) == "table") and rec.mistweaver_diag
+    or ((type(src.mistweaver_diag) == "table") and src.mistweaver_diag
+    or ((type(src.diag) == "table") and src.diag or {}))
+  local health = (type(src.health) == "table") and src.health or {}
+  local mana = (type(src.mana) == "table") and src.mana or {}
+
+  local tier_set = rec.tier_set
+  if tier_set == nil then tier_set = src.tier_set end
+  if tier_set == nil then tier_set = diag.tier_set end
+  if type(tier_set) == "table" then
+    tier_set = tier_set.active_label or tier_set.label or ""
+  end
+
+  local season_mode = rec.season_mode or src.season_mode or diag.season_mode or ""
+  local hero_tree = rec.hero_tree or src.hero_tree or diag.hero_tree or ""
+
+  local group_hp_pct = nil
+  if is_finite(src.group_hp_pct) then group_hp_pct = src.group_hp_pct
+  elseif is_finite(rec.group_hp_pct) then group_hp_pct = rec.group_hp_pct
+  elseif is_finite(health.mean_hp_pct) then group_hp_pct = health.mean_hp_pct
+  end
+
+  local mana_pct = nil
+  if is_finite(src.mana_pct) then mana_pct = src.mana_pct
+  elseif is_finite(rec.mana_pct) then mana_pct = rec.mana_pct
+  elseif is_finite(mana.mana_pct) then mana_pct = mana.mana_pct
+  end
+
+  local hot_cov_pct = nil
+  if is_finite(src.hot_coverage_pct) then hot_cov_pct = src.hot_coverage_pct
+  elseif is_finite(src.hot_cov_pct) then hot_cov_pct = src.hot_cov_pct
+  elseif is_finite(rec.hot_coverage_pct) then hot_cov_pct = rec.hot_coverage_pct
+  elseif is_finite(health.hot_coverage_pct) then hot_cov_pct = health.hot_coverage_pct
+  end
+
+  local conf = Util.clamp(Util.safe_num(rec.confidence, 0), 0, 1)
+  local unc = Util.clamp(Util.safe_num(rec.uncertainty, 1 - conf), 0, 1)
+  local manual = true
+  if rec.manual_control == false then
+    manual = false
+  end
+
+  local t_num = is_finite(t_val) and t_val or Util.safe_num(src.t, i or 0)
+  local frame_num = is_finite(i) and math.floor(i) or 0
+
+  return {
+    frame = frame_num,
+    t = Util.round(t_num, 4),
+    action_id = tostring(rec.action_id or "none"),
+    spell_id = math.floor(Util.safe_num(rec.spell_id, 0)),
+    spell_name = tostring(rec.spell_name or ""),
+    category = tostring(rec.category or ""),
+    target_name = tostring(rec.target_name or ""),
+    reason_code = tostring(rec.reason_code or ""),
+    reason = tostring(rec.reason or ""),
+    confidence = Util.round(conf, 4),
+    uncertainty = Util.round(unc, 4),
+    confidence_band = tostring(rec.confidence_band or ""),
+    unknown_factors = copy_string_array(rec.unknown_factors),
+    manual_control = manual,
+    season_mode = tostring(season_mode),
+    hero_tree = tostring(hero_tree),
+    tier_set = tostring(tier_set or ""),
+    alternatives_rejected = copy_rejected(rec.alternatives_rejected),
+    encounter_overrides = copy_string_array(rec.encounter_overrides),
+    group_hp_pct = (group_hp_pct ~= nil) and Util.round(group_hp_pct, 2) or 0,
+    mana_pct = (mana_pct ~= nil) and Util.round(mana_pct, 2) or 0,
+    hot_coverage_pct = (hot_cov_pct ~= nil) and Util.round(hot_cov_pct, 2) or 0,
+  }
+end
+
+local function normalize_learned_map(raw)
+  local out = {}
+  if type(raw) ~= "table" then
+    return out
+  end
+  for i = 1, #raw do
+    local id = raw[i]
+    if type(id) == "number" and id > 0 then
+      out[id] = true
+    end
+  end
+  for k, v in pairs(raw) do
+    if type(k) == "number" and k > 0 then
+      out[k] = (v == true)
+    end
+  end
+  return out
+end
+
+local function make_default_runner()
+  local MockAdapter = require("tests/mock_adapter")
+  local SpecRegistry = require("core/spec_registry")
+  local Specs = require("specs/init")
+  local CombatState = require("engine/combat_state")
+  local GroupState = require("engine/group_state")
+  local EncounterState = require("engine/encounter_state")
+  local HealthAnalysis = require("engine/health_analysis")
+  local ManaModel = require("engine/mana_model")
+  local CooldownAnalysis = require("engine/cooldown_analysis")
+  local PredictionEngine = require("engine/prediction_engine")
+  local RecommendationEngine = require("engine/recommendation_engine")
+
+  local base_cfg = Config.default_config()
+  local adapter = MockAdapter.new({ now = 0 })
+  local registry = SpecRegistry.new()
+  Specs.register_all(registry, adapter)
+
+  local combat_state = CombatState.new(adapter)
+  local group_state = GroupState.new(adapter)
+  local encounter_state = EncounterState.new(adapter)
+  local health_analysis = HealthAnalysis.new()
+  local mana_model = ManaModel.new()
+  local cooldown_analysis = CooldownAnalysis.new()
+  local prediction_engine = PredictionEngine.new()
+  local rec_engine = RecommendationEngine.new()
+
+  local function build_cfg(snap)
+    local cfg = Util.deep_copy(base_cfg)
+    if type(snap.cfg) == "table" then
+      Config.validate_and_merge(cfg, snap.cfg)
+    elseif type(snap.config) == "table" then
+      Config.validate_and_merge(cfg, snap.config)
+    end
+    local sm = snap.season_mode or snap.seasonMode
+    if sm == "season2_live" or sm == "season3_ptr" then
+      cfg.seasonMode = sm
+      cfg.season3Experimental = (sm == "season3_ptr")
+    end
+    local prof = snap.active_profile or snap.activeProfile
+    if prof == "mythic_plus" or prof == "raid" then
+      cfg.activeProfile = prof
+    end
+    return cfg
+  end
+
+  local function build_unit_opts(spec, default_role, default_name, in_combat, is_hostile)
+    local opts = Util.shallow_copy(spec or {})
+    opts.name = opts.name or default_name
+    opts.role = opts.role or default_role
+    opts.in_combat = (opts.in_combat ~= nil) and (opts.in_combat == true) or (in_combat == true)
+    opts.hostile = is_hostile == true
+    opts.friendly = not opts.hostile
+    opts.party_member = not opts.hostile
+    if opts.is_player == nil then
+      opts.is_player = not opts.hostile
+    end
+    return opts
+  end
+
+  return function(snap, idx)
+    local t_val = is_finite(snap.t) and snap.t or idx
+    adapter:set_time(t_val)
+    local cfg = build_cfg(snap)
+    local in_combat = (snap.in_combat == true)
+
+    local objs = {}
+    local p_spec = (type(snap.player) == "table") and snap.player or {}
+    local p_opts = build_unit_opts(p_spec, p_spec.role or "healer", p_spec.name or "SelfMistweaver", in_combat, false)
+    p_opts.class_id = p_opts.class_id or 10
+    p_opts.spec_id = p_opts.spec_id or 2
+    local player_unit = MockAdapter.make_unit(p_opts)
+    adapter:set_player(player_unit)
+
+    local raw_members = snap.members or snap.roster
+    if type(raw_members) == "table" and #raw_members > 0 then
+      local found_self = false
+      for mi = 1, #raw_members do
+        local ms = raw_members[mi]
+        if type(ms) == "table" then
+          if ms.is_self == true or (not found_self and ms.name == p_opts.name) then
+            found_self = true
+            local merged = build_unit_opts(ms, p_opts.role, p_opts.name, in_combat, false)
+            merged.class_id = merged.class_id or p_opts.class_id
+            merged.spec_id = merged.spec_id or p_opts.spec_id
+            player_unit = MockAdapter.make_unit(merged)
+            adapter:set_player(player_unit)
+            objs[#objs + 1] = player_unit
+          else
+            objs[#objs + 1] = MockAdapter.make_unit(build_unit_opts(ms, ms.role or "dps", ms.name or ("Ally" .. tostring(mi)), in_combat, false))
+          end
+        end
+      end
+      if not found_self then
+        objs[#objs + 1] = player_unit
+      end
+    else
+      objs[#objs + 1] = player_unit
+    end
+
+    local enemies = {}
+    if type(snap.enemies) == "table" then
+      for ei = 1, #snap.enemies do
+        local es = snap.enemies[ei]
+        if type(es) == "table" then
+          local eu = MockAdapter.make_unit(build_unit_opts(es, "dps", es.name or ("Enemy" .. tostring(ei)), in_combat, true))
+          enemies[#enemies + 1] = eu
+          objs[#objs + 1] = eu
+        end
+      end
+    end
+    adapter:set_objects(objs)
+
+    if type(snap.learned) == "table" then
+      adapter:set_learned(normalize_learned_map(snap.learned))
+    end
+    if type(snap.cooldowns) == "table" then
+      adapter._cooldowns = {}
+      for sid, rem in pairs(snap.cooldowns) do
+        local nsid = tonumber(sid)
+        if nsid and is_finite(rem) then
+          adapter:set_cooldown(nsid, rem)
+        end
+      end
+    end
+    if type(snap.charges) == "table" then
+      adapter._charges = {}
+      for sid, ch in pairs(snap.charges) do
+        local nsid = tonumber(sid)
+        if nsid and type(ch) == "table" then
+          adapter:set_charges(nsid, Util.safe_num(ch[1], 0), Util.safe_num(ch[2], 1))
+        end
+      end
+    end
+    if type(snap.equipped_items) == "table" then
+      adapter:set_equipped_item_ids(snap.equipped_items)
+    end
+    if type(snap.incoming) == "table" then
+      adapter:set_incoming(snap.incoming.total or 0, snap.incoming.phys or 0, snap.incoming.mag or 0)
+    else
+      adapter:set_incoming(0, 0, 0)
+    end
+    if type(snap.instance) == "table" then
+      adapter:set_instance_context(snap.instance)
+    end
+
+    if type(snap.timers) == "table" then
+      for ti = 1, #snap.timers do
+        local tm = snap.timers[ti]
+        if type(tm) == "table" then
+          encounter_state:on_timer_start(tm.source or "BigWigs", tm.id or ti, tm.spell_id or 0, tm.duration or tm.duration_sec or 0, tm.text or tm.name or "")
+        end
+      end
+    end
+    if type(snap.messages) == "table" then
+      for mi = 1, #snap.messages do
+        local msg = snap.messages[mi]
+        if type(msg) == "table" then
+          encounter_state:on_message(msg.source or "BigWigs", msg.spell_id or 0, msg.text or "")
+        end
+      end
+    end
+
+    local cs = combat_state:capture(cfg, adapter, enemies)
+    local active_spec = registry:resolve(cs.class_id, cs.spec_id)
+    local roster = group_state:scan(cfg, active_spec, adapter, cs)
+    local enc = encounter_state:update(cfg, adapter, cs.pos, enemies)
+    local health = health_analysis:analyze(roster, cs, enc, cfg)
+    local mana = mana_model:update(cs, cfg, active_spec, adapter, snap.expected_remaining_sec)
+    local cds = cooldown_analysis:evaluate(cs, enc, active_spec, cfg, adapter)
+    local pred = prediction_engine:predict(roster, health, mana, enc, cfg)
+    local rec = rec_engine:synthesize({
+      adapter = adapter,
+      combat = cs,
+      group = roster,
+      encounter = enc,
+      health = health,
+      mana = mana,
+      cooldowns = cds,
+      prediction = pred,
+      active_spec = active_spec,
+      cfg = cfg,
+    })
+
+    return {
+      rec = rec,
+      health = health,
+      mana = mana,
+      season_mode = cfg.seasonMode,
+    }
+  end
+end
+
+--- Deterministically replay recorded snapshots through `step_fn(rec_snap, idx)`
+--- or the default full Mistweaver + 8-engine pipeline runner.
+function M.replay_recorded_snapshots(records, step_fn)
+  if type(records) ~= "table" then
+    return nil, "records must be a table array"
+  end
+  local runner = step_fn
+  if runner == nil then
+    runner = make_default_runner()
+  elseif type(runner) ~= "function" then
+    return nil, "step_fn must be a function or nil"
+  end
+
+  local trace = {}
+  for i = 1, #records do
+    local snap = Util.deep_copy(records[i])
+    local t_val = (type(snap) == "table" and is_finite(snap.t)) and snap.t or i
+    local ok, res = pcall(runner, snap, i)
+    if not ok then
+      return nil, string.format("replay step %d failed: %s", i, tostring(res))
+    end
+    trace[i] = M.build_trace_entry(i, t_val, res)
+  end
+  return trace, nil
+end
+
+local function diff_values(a, b, path, tol, seen_a, seen_b)
+  local ta, tb = type(a), type(b)
+  if ta ~= tb then
+    return false, string.format("%s: type mismatch (%s vs %s)", path, ta, tb)
+  end
+  if ta == "number" then
+    if a ~= a or b ~= b then
+      return false, string.format("%s: NaN mismatch (%s vs %s)", path, tostring(a), tostring(b))
+    end
+    if a == math.huge or a == -math.huge or b == math.huge or b == -math.huge then
+      if a ~= b then
+        return false, string.format("%s: infinity mismatch (%s vs %s)", path, tostring(a), tostring(b))
+      end
+      return true, nil
+    end
+    if math.abs(a - b) > tol then
+      return false, string.format("%s: number mismatch (%s vs %s)", path, Util.fmt_num(a), Util.fmt_num(b))
+    end
+    return true, nil
+  end
+  if ta ~= "table" then
+    if a ~= b then
+      return false, string.format("%s: value mismatch (%s vs %s)", path, tostring(a), tostring(b))
+    end
+    return true, nil
+  end
+  if seen_a[a] or seen_b[b] then
+    if seen_a[a] == b and seen_b[b] == a then
+      return true, nil
+    end
+    return false, string.format("%s: cyclic table mismatch", path)
+  end
+  seen_a[a] = b
+  seen_b[b] = a
+
+  local keys_a = Util.table_keys_sorted(a)
+  local keys_b = Util.table_keys_sorted(b)
+  local seen_keys = {}
+  for i = 1, #keys_a do
+    local k = keys_a[i]
+    seen_keys[k] = true
+    local child_path
+    if type(k) == "number" then
+      child_path = path .. "[" .. tostring(k) .. "]"
+    else
+      child_path = path .. "." .. tostring(k)
+    end
+    if b[k] == nil then
+      seen_a[a] = nil
+      seen_b[b] = nil
+      return false, string.format("%s: missing in second trace (first=%s)", child_path, tostring(a[k]))
+    end
+    local ok, err = diff_values(a[k], b[k], child_path, tol, seen_a, seen_b)
+    if not ok then
+      seen_a[a] = nil
+      seen_b[b] = nil
+      return false, err
+    end
+  end
+  for i = 1, #keys_b do
+    local k = keys_b[i]
+    if not seen_keys[k] then
+      local child_path
+      if type(k) == "number" then
+        child_path = path .. "[" .. tostring(k) .. "]"
+      else
+        child_path = path .. "." .. tostring(k)
+      end
+      seen_a[a] = nil
+      seen_b[b] = nil
+      return false, string.format("%s: extra key in second trace (second=%s)", child_path, tostring(b[k]))
+    end
+  end
+
+  seen_a[a] = nil
+  seen_b[b] = nil
+  return true, nil
+end
+
+--- Deep structural equality comparison returning `ok, diff_path_message`.
+function M.traces_equal(a, b, opts)
+  local tol = DEFAULT_TOL
+  if type(opts) == "table" and is_finite(opts.tol) and opts.tol >= 0 then
+    tol = opts.tol
+  end
+  return diff_values(a, b, "trace", tol, {}, {})
+end
+
+return M

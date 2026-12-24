@@ -347,6 +347,7 @@ function M.new()
     -- Call spec.recommend(ctx) inside fault boundary
     local spec_ctx = {
       combat = combat,
+      combat_state = c.combat_state,
       group = group,
       roster = group,
       encounter = encounter,
@@ -354,9 +355,11 @@ function M.new()
       mana = mana,
       cooldowns = cooldowns,
       prediction = prediction,
+      spec_diag = c.spec_diag,
       cfg = cfg,
       adapter = adapter,
       profile = c.profile,
+      now = c.now,
     }
 
     local ok_sp, spec_res = pcall(invoke_spec_recommend, active_spec.recommend, spec_ctx)

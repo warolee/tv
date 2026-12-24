@@ -23,62 +23,89 @@ local function get_spec_cfg(cfg)
   return {}
 end
 
+local NO_METHOD = {}
+
+local function _invoke0(obj, method)
+  local fn = obj[method]
+  if type(fn) ~= "function" then
+    return NO_METHOD
+  end
+  return fn(obj)
+end
+
+local function _invoke1(obj, method, a1)
+  local fn = obj[method]
+  if type(fn) ~= "function" then
+    return NO_METHOD
+  end
+  return fn(obj, a1)
+end
+
+local function _invoke3(obj, method, a1, a2, a3)
+  local fn = obj[method]
+  if type(fn) ~= "function" then
+    return NO_METHOD
+  end
+  return fn(obj, a1, a2, a3)
+end
+
 local function is_method(obj, name)
-  if type(obj) ~= "table" and type(obj) ~= "userdata" then
+  local ot = type(obj)
+  if ot ~= "table" and ot ~= "userdata" then
     return false
   end
-  local ok, fn = pcall(function() return obj[name] end)
-  return ok and type(fn) == "function"
+  return type(obj[name]) == "function"
 end
 
 local function call_has_spell(adapter, id)
   if adapter == nil or type(id) ~= "number" or id <= 0 then
     return false
   end
-  if is_method(adapter, "has_spell") then
-    local ok, res = pcall(function() return adapter:has_spell(id) end)
-    if ok and res == true then
-      return true
-    end
+  local ot = type(adapter)
+  if ot ~= "table" and ot ~= "userdata" then
+    return false
   end
-  if is_method(adapter, "is_spell_learned") then
-    local ok, res = pcall(function() return adapter:is_spell_learned(id) end)
-    if ok and res == true then
-      return true
-    end
+  local ok1, res1 = pcall(_invoke1, adapter, "has_spell", id)
+  if ok1 and res1 == true then
+    return true
+  end
+  local ok2, res2 = pcall(_invoke1, adapter, "is_spell_learned", id)
+  if ok2 and res2 == true then
+    return true
   end
   return false
 end
 
+local function ingest_buffs(map, list)
+  if type(list) ~= "table" then
+    return
+  end
+  for k, v in pairs(list) do
+    if type(v) == "table" then
+      local sid = v.spell_id or v.buff_id or v.id
+      if type(sid) == "number" and sid > 0 then
+        map[sid] = true
+      end
+    elseif type(k) == "number" and v then
+      map[k] = true
+    end
+  end
+end
+
 local function read_buffs_map(player, combat_state)
   local map = {}
-  local function ingest(list)
-    if type(list) ~= "table" then
-      return
-    end
-    for k, v in pairs(list) do
-      if type(v) == "table" then
-        local sid = v.spell_id or v.buff_id or v.id
-        if type(sid) == "number" and sid > 0 then
-          map[sid] = true
-        end
-      elseif type(k) == "number" and v then
-        map[k] = true
-      end
-    end
-  end
-
   if type(combat_state) == "table" then
-    ingest(combat_state.player_buffs)
-    ingest(combat_state.buffs)
+    ingest_buffs(map, combat_state.player_buffs)
+    ingest_buffs(map, combat_state.buffs)
     if type(combat_state.player) == "table" then
-      ingest(combat_state.player.buffs)
+      ingest_buffs(map, combat_state.player.buffs)
     end
   end
-  if player ~= nil and is_method(player, "get_buffs") then
-    local ok, buffs = pcall(function() return player:get_buffs() end)
-    if ok then
-      ingest(buffs)
+  local pt = type(player)
+  if pt == "table" or pt == "userdata" then
+    local ok, buffs = pcall(_invoke0, player, "get_buffs")
+    if ok and buffs ~= NO_METHOD then
+      ingest_buffs(map, buffs)
     end
   end
   return map
@@ -285,9 +312,9 @@ function M.detect(adapter, combat_state, cfg, opts)
   local force_refresh = type(opts) == "table" and opts.force_refresh == true
 
   -- Check cache when combat_state exposes get_talent_cache
-  if not force_refresh and combat_state ~= nil and is_method(combat_state, "get_talent_cache") then
-    local ok, cached = pcall(function() return combat_state:get_talent_cache(cache_key) end)
-    if ok and type(cached) == "table" then
+  if not force_refresh and (type(combat_state) == "table" or type(combat_state) == "userdata") then
+    local ok, cached = pcall(_invoke1, combat_state, "get_talent_cache", cache_key)
+    if ok and cached ~= NO_METHOD and type(cached) == "table" then
       return cached
     end
   end
@@ -300,9 +327,9 @@ function M.detect(adapter, combat_state, cfg, opts)
       player = combat_state.player.unit
     end
   end
-  if player == nil and adapter ~= nil and is_method(adapter, "get_local_player") then
-    local ok, p = pcall(function() return adapter:get_local_player() end)
-    if ok then
+  if player == nil and (type(adapter) == "table" or type(adapter) == "userdata") then
+    local ok, p = pcall(_invoke0, adapter, "get_local_player")
+    if ok and p ~= NO_METHOD then
       player = p
     end
   end
@@ -423,8 +450,8 @@ function M.detect(adapter, combat_state, cfg, opts)
   }
 
   -- Populate cache when combat_state exposes set_talent_cache
-  if combat_state ~= nil and is_method(combat_state, "set_talent_cache") then
-    pcall(function() combat_state:set_talent_cache(cache_key, result, M.CACHE_TTL_SEC) end)
+  if type(combat_state) == "table" or type(combat_state) == "userdata" then
+    pcall(_invoke3, combat_state, "set_talent_cache", cache_key, result, M.CACHE_TTL_SEC)
   end
 
   return result

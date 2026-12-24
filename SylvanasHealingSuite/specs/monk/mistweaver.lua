@@ -91,31 +91,72 @@ local function is_finite(v)
   return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
+local NO_METHOD = {}
+
+local function _invoke0(obj, method)
+  local fn = obj[method]
+  if type(fn) ~= "function" then
+    return NO_METHOD
+  end
+  return fn(obj)
+end
+
+local function _invoke1(obj, method, arg)
+  local fn = obj[method]
+  if type(fn) ~= "function" then
+    return NO_METHOD
+  end
+  return fn(obj, arg)
+end
+
+local function _invoke4(obj, method, a1, a2, a3, a4)
+  local fn = obj[method]
+  if type(fn) ~= "function" then
+    return NO_METHOD
+  end
+  return fn(obj, a1, a2, a3, a4)
+end
+
+local function _invoke5(obj, method, a1, a2, a3, a4, a5)
+  local fn = obj[method]
+  if type(fn) ~= "function" then
+    return NO_METHOD
+  end
+  return fn(obj, a1, a2, a3, a4, a5)
+end
+
+local function compare_dispel_candidates(a, b)
+  if a.priority ~= b.priority then return a.priority > b.priority end
+  return a.hp_pct < b.hp_pct
+end
+
 local function is_method(obj, name)
-  if type(obj) ~= "table" and type(obj) ~= "userdata" then
+  local ot = type(obj)
+  if ot ~= "table" and ot ~= "userdata" then
     return false
   end
-  local ok, fn = pcall(function() return obj[name] end)
-  return ok and type(fn) == "function"
+  return type(obj[name]) == "function"
 end
 
 local function safe_call0(obj, method, fallback)
-  if not is_method(obj, method) then
+  local ot = type(obj)
+  if ot ~= "table" and ot ~= "userdata" then
     return fallback
   end
-  local ok, res = pcall(function() return obj[method](obj) end)
-  if ok then
+  local ok, res = pcall(_invoke0, obj, method)
+  if ok and res ~= NO_METHOD then
     return res
   end
   return fallback
 end
 
 local function safe_call1(obj, method, arg, fallback)
-  if not is_method(obj, method) then
+  local ot = type(obj)
+  if ot ~= "table" and ot ~= "userdata" then
     return fallback
   end
-  local ok, res = pcall(function() return obj[method](obj, arg) end)
-  if ok then
+  local ok, res = pcall(_invoke1, obj, method, arg)
+  if ok and res ~= NO_METHOD then
     return res
   end
   return fallback
@@ -316,23 +357,43 @@ local function find_aura(list, id_or_list, now)
   if type(list) ~= "table" then
     return nil, 0, 0
   end
-  local lookup = {}
-  if type(id_or_list) == "number" then
-    lookup[id_or_list] = true
-  elseif type(id_or_list) == "table" then
-    for i = 1, #id_or_list do
-      if type(id_or_list[i]) == "number" then
-        lookup[id_or_list[i]] = true
+  local kind = type(id_or_list)
+  if kind == "number" then
+    local direct = list[id_or_list]
+    if type(direct) == "table" and aura_id_of(direct) == id_or_list then
+      return direct, aura_remaining_of(direct, now), aura_stacks_of(direct)
+    end
+    for _, a in pairs(list) do
+      if aura_id_of(a) == id_or_list then
+        return a, aura_remaining_of(a, now), aura_stacks_of(a)
       end
     end
-  else
     return nil, 0, 0
-  end
-  for _, a in pairs(list) do
-    local sid = aura_id_of(a)
-    if sid and lookup[sid] then
-      return a, aura_remaining_of(a, now), aura_stacks_of(a)
+  elseif kind == "table" then
+    local id_n = #id_or_list
+    if id_n == 0 then
+      return nil, 0, 0
     end
+    for i = 1, id_n do
+      local target_id = id_or_list[i]
+      if target_id ~= nil then
+        local direct = list[target_id]
+        if type(direct) == "table" and aura_id_of(direct) == target_id then
+          return direct, aura_remaining_of(direct, now), aura_stacks_of(direct)
+        end
+      end
+    end
+    for _, a in pairs(list) do
+      local sid = aura_id_of(a)
+      if sid ~= nil then
+        for i = 1, id_n do
+          if id_or_list[i] == sid then
+            return a, aura_remaining_of(a, now), aura_stacks_of(a)
+          end
+        end
+      end
+    end
+    return nil, 0, 0
   end
   return nil, 0, 0
 end
@@ -363,6 +424,7 @@ local function get_ctx_parts(ctx)
   ctx = type(ctx) == "table" and ctx or {}
   local adapter = ctx.adapter
   local cs = ctx.combat_state or ctx.cs
+  local combat = type(ctx.combat) == "table" and ctx.combat or nil
   if adapter == nil and type(cs) == "table" then
     adapter = cs.adapter
   end
@@ -370,6 +432,8 @@ local function get_ctx_parts(ctx)
   local now = 0
   if is_finite(ctx.now) then
     now = ctx.now
+  elseif combat ~= nil and is_finite(combat.now) then
+    now = combat.now
   elseif type(cs) == "table" and is_finite(cs.now) then
     now = cs.now
   elseif adapter ~= nil then
@@ -382,8 +446,21 @@ local function get_ctx_parts(ctx)
 end
 
 local function get_player_unit(adapter, cs, ctx)
-  if type(ctx) == "table" and ctx.player_unit ~= nil then
-    return ctx.player_unit
+  if type(ctx) == "table" then
+    if ctx.player_unit ~= nil then
+      return ctx.player_unit
+    end
+    local combat = ctx.combat
+    if type(combat) == "table" then
+      if combat.player_unit ~= nil then
+        return combat.player_unit
+      end
+      if type(combat.player) == "table" and combat.player.unit ~= nil then
+        return combat.player.unit
+      elseif combat.player ~= nil and type(combat.player) ~= "table" then
+        return combat.player
+      end
+    end
   end
   if type(cs) == "table" then
     if cs.player_unit ~= nil then
@@ -400,6 +477,12 @@ local function get_player_unit(adapter, cs, ctx)
 end
 
 local function read_player_buffs(player, cs, ctx)
+  if type(ctx) == "table" and type(ctx.combat) == "table" then
+    local combat = ctx.combat
+    if type(combat.player_buffs) == "table" then return combat.player_buffs end
+    if type(combat.buffs) == "table" then return combat.buffs end
+    if type(combat.player) == "table" and type(combat.player.buffs) == "table" then return combat.player.buffs end
+  end
   if type(cs) == "table" then
     if type(cs.player_buffs) == "table" then return cs.player_buffs end
     if type(cs.player) == "table" and type(cs.player.buffs) == "table" then return cs.player.buffs end
@@ -423,8 +506,10 @@ local function read_mana_state(player, cs, ctx)
   local mana_pct = nil
 
   local m = nil
+  local combat = nil
   if type(ctx) == "table" then
     m = ctx.mana or ctx.mana_model
+    combat = type(ctx.combat) == "table" and ctx.combat or nil
   end
   if type(m) == "table" then
     if is_finite(m.mana) then mana = m.mana end
@@ -433,6 +518,17 @@ local function read_mana_state(player, cs, ctx)
     if is_finite(m.max) then max_mana = max_mana or m.max end
     if is_finite(m.mana_pct) then mana_pct = m.mana_pct end
     if is_finite(m.pct) then mana_pct = mana_pct or m.pct end
+  end
+  if combat ~= nil then
+    if mana == nil and is_finite(combat.mana) then mana = combat.mana end
+    if max_mana == nil and is_finite(combat.max_mana) then max_mana = combat.max_mana end
+    if mana_pct == nil and is_finite(combat.mana_pct) then mana_pct = combat.mana_pct end
+    if type(combat.player) == "table" then
+      local p = combat.player
+      if mana == nil and is_finite(p.mana) then mana = p.mana end
+      if max_mana == nil and is_finite(p.max_mana) then max_mana = p.max_mana end
+      if mana_pct == nil and is_finite(p.mana_pct) then mana_pct = p.mana_pct end
+    end
   end
   if type(cs) == "table" and type(cs.player) == "table" then
     local p = cs.player
@@ -489,9 +585,9 @@ local function read_spell_charges(adapter, cs, spell_id, key, default_max)
       return entry.charges, mx
     end
   end
-  if adapter ~= nil and is_method(adapter, "get_spell_charges") then
-    local ok, cur, mx = pcall(function() return adapter:get_spell_charges(spell_id) end)
-    if ok and is_finite(cur) then
+  if type(adapter) == "table" or type(adapter) == "userdata" then
+    local ok, cur, mx = pcall(_invoke1, adapter, "get_spell_charges", spell_id)
+    if ok and cur ~= NO_METHOD and is_finite(cur) then
       local m = default_max
       if is_finite(mx) and mx > 0 then m = mx end
       return cur, m
@@ -522,14 +618,12 @@ local function read_roster_members(ctx, cs, adapter)
   if raw == nil and type(cs) == "table" and type(cs.roster) == "table" then
     raw = cs.roster.members or cs.roster
   end
-  if raw == nil and adapter ~= nil then
+  if raw == nil and (type(adapter) == "table" or type(adapter) == "userdata") then
     local p = safe_call0(adapter, "get_local_player", nil)
     local pos = p and safe_call0(p, "get_position", nil) or nil
-    if is_method(adapter, "get_ally_list_around") then
-      local ok, list = pcall(function() return adapter:get_ally_list_around(pos, 40, true, true, true) end)
-      if ok and type(list) == "table" then
-        raw = list
-      end
+    local ok, list = pcall(_invoke5, adapter, "get_ally_list_around", pos, 40, true, true, true)
+    if ok and list ~= NO_METHOD and type(list) == "table" then
+      raw = list
     end
   end
   if type(raw) ~= "table" then
@@ -548,9 +642,11 @@ local function read_roster_members(ctx, cs, adapter)
         local hp = is_finite(entry.hp) and entry.hp or (max_hp * hp_pct / 100)
         local alive = (entry.dead ~= true) and (entry.ghost ~= true) and (entry.feigning ~= true) and (entry.connected ~= false)
         local buffs = type(entry.buffs) == "table" and entry.buffs or {}
-        if #buffs == 0 and type(entry.hots) == "table" and #entry.hots > 0 then
+        if next(buffs) == nil and type(entry.hots) == "table" and next(entry.hots) ~= nil then
           buffs = entry.hots
         end
+        local debuffs = type(entry.debuff_list) == "table" and entry.debuff_list
+          or (type(entry.debuffs) == "table" and entry.debuffs or {})
         local in_range = entry.in_range
         if in_range == nil then in_range = true end
         local in_los = entry.in_los
@@ -571,7 +667,7 @@ local function read_roster_members(ctx, cs, adapter)
           alive = alive,
           buffs = buffs,
           hots = type(entry.hots) == "table" and entry.hots or {},
-          debuffs = type(entry.debuffs) == "table" and entry.debuffs or {},
+          debuffs = debuffs,
           dispellable_debuffs = type(entry.dispellable_debuffs) == "table" and entry.dispellable_debuffs or nil,
         }
       else
@@ -624,12 +720,14 @@ local function read_melee_enemy(ctx, cs, adapter, player)
   local enemies = nil
   if type(ctx) == "table" and type(ctx.enemies) == "table" then
     enemies = ctx.enemies
+  elseif type(ctx) == "table" and type(ctx.combat) == "table" and type(ctx.combat.enemies) == "table" then
+    enemies = ctx.combat.enemies
   elseif type(cs) == "table" and type(cs.enemies) == "table" then
     enemies = cs.enemies
-  elseif adapter ~= nil and is_method(adapter, "get_enemy_list_around") then
+  elseif type(adapter) == "table" or type(adapter) == "userdata" then
     local pos = player and safe_call0(player, "get_position", nil) or nil
-    local ok, list = pcall(function() return adapter:get_enemy_list_around(pos, 30, false, false) end)
-    if ok and type(list) == "table" then
+    local ok, list = pcall(_invoke4, adapter, "get_enemy_list_around", pos, 30, false, false)
+    if ok and list ~= NO_METHOD and type(list) == "table" then
       enemies = list
     end
   end
@@ -688,9 +786,9 @@ local function read_sheilun_clouds(adapter, player_buffs, cs, ctx)
   if type(cs) == "table" and is_finite(cs.sheilun_clouds) then
     return math.max(0, math.floor(cs.sheilun_clouds))
   end
-  if adapter ~= nil and is_method(adapter, "get_spell_charges") then
-    local ok, cur = pcall(function() return adapter:get_spell_charges(Spells.SPELLS.SHEILUNS_GIFT[1]) end)
-    if ok and is_finite(cur) and cur >= 0 then
+  if type(adapter) == "table" or type(adapter) == "userdata" then
+    local ok, cur = pcall(_invoke1, adapter, "get_spell_charges", Spells.SPELLS.SHEILUNS_GIFT[1])
+    if ok and cur ~= NO_METHOD and is_finite(cur) and cur >= 0 then
       return math.floor(cur)
     end
   end
@@ -964,10 +1062,9 @@ function M.analyze(ctx)
     end
   end
 
-  table.sort(dispel_candidates, function(a, b)
-    if a.priority ~= b.priority then return a.priority > b.priority end
-    return a.hp_pct < b.hp_pct
-  end)
+  if #dispel_candidates > 1 then
+    table.sort(dispel_candidates, compare_dispel_candidates)
+  end
 
   local avg_deficit_pct = 0
   local rm_pct = 0
@@ -1370,7 +1467,12 @@ function M.recommend(ctx)
   local _, _, cfg = get_ctx_parts(ctx)
   local spec_cfg = get_spec_cfg(cfg)
   local profile = get_profile_cfg(cfg, ctx)
-  local diag = M.analyze(ctx)
+  local diag
+  if type(ctx) == "table" and type(ctx.spec_diag) == "table" and ctx.spec_diag.spec_id == M.SPEC_KEY then
+    diag = ctx.spec_diag
+  else
+    diag = M.analyze(ctx)
+  end
   local rejected = {}
 
   local function reject(action_id, spell_id, why)
@@ -1655,15 +1757,13 @@ end
 function M.build_descriptor(adapter)
   local class_id = M.CLASS_ID
   local spec_id = M.SPEC_ID
-  if adapter ~= nil and is_method(adapter, "class_ids") then
-    local ok, cids = pcall(function() return adapter:class_ids() end)
-    if ok and type(cids) == "table" and is_finite(cids.MONK) then
+  if type(adapter) == "table" or type(adapter) == "userdata" then
+    local ok, cids = pcall(_invoke0, adapter, "class_ids")
+    if ok and cids ~= NO_METHOD and type(cids) == "table" and is_finite(cids.MONK) then
       class_id = cids.MONK
     end
-  end
-  if adapter ~= nil and is_method(adapter, "spec_enum") then
-    local ok, se = pcall(function() return adapter:spec_enum() end)
-    if ok and type(se) == "table" and se.get_spec_id_from_enum and se.spec_enum and se.spec_enum.MISTWEAVER_MONK then
+    local ok_se, se = pcall(_invoke0, adapter, "spec_enum")
+    if ok_se and se ~= NO_METHOD and type(se) == "table" and se.get_spec_id_from_enum and se.spec_enum and se.spec_enum.MISTWEAVER_MONK then
       local ok2, id = pcall(se.get_spec_id_from_enum, se.spec_enum.MISTWEAVER_MONK)
       if ok2 and is_finite(id) and id > 0 then
         spec_id = id

@@ -54,43 +54,25 @@ local function damping_horizon(h)
   return 5 + (h - 5) * 0.35
 end
 
-local function count_hots_expiring(members, h)
-  local exp_n = 0
-  for i = 1, #members do
-    local m = members[i]
-    if m ~= nil and not m.dead and not m.ghost and type(m.hots) == "table" then
-      for _, hot in pairs(m.hots) do
-        if type(hot) == "table" and is_finite(hot.remaining) and hot.remaining > 0 and hot.remaining <= h then
-          exp_n = exp_n + 1
-        end
-      end
-    end
-  end
-  return exp_n
-end
-
-local function count_timeline_events(encounter, h)
-  if type(encounter) ~= "table" or type(encounter.damage_timeline) ~= "table" then
-    return 0
-  end
-  local tl = encounter.damage_timeline
-  local n = 0
-  for i = 1, #tl do
-    local ev = tl[i]
-    if ev ~= nil and is_finite(ev.eta_sec) and ev.eta_sec >= 0 and ev.eta_sec <= h then
-      n = n + 1
-    end
-  end
-  return n
-end
-
 function M.new()
   local inst = {
     _result = nil,
+    _alive_keys = {},
+    _alive_hp_pct = {},
+    _alive_slope = {},
+    _alive_inc_pct = {},
+    _hot_rems = {},
+    _ev_etas = {},
   }
 
   function inst:reset()
     self._result = nil
+    self._alive_keys = {}
+    self._alive_hp_pct = {}
+    self._alive_slope = {}
+    self._alive_inc_pct = {}
+    self._hot_rems = {}
+    self._ev_etas = {}
   end
 
   --- Compute horizon projections across configured {1, 3, 5, 10, 30}s windows.
@@ -120,28 +102,69 @@ function M.new()
     local has_incoming_heals = (type(roster) == "table" and roster.has_incoming_heals == true)
     local mana_samples = (type(mana) == "table") and Util.safe_num(mana.sample_count, 0) or 0
 
-    -- Precompute lowest member survival seconds (only from observed loss or known incoming damage; nil if safe/unknown)
+    -- Single pass over members to precompute alive projection inputs, lowest survival, and HoT remaining times
+    local a_keys = self._alive_keys
+    local a_hp = self._alive_hp_pct
+    local a_slope = self._alive_slope
+    local a_inc = self._alive_inc_pct
+    local hot_rems = self._hot_rems
+    local a_n = 0
+    local hot_n = 0
     local lowest_survival_sec = nil
+
     for i = 1, #members do
       local m = members[i]
-      if m ~= nil and not m.dead and not m.ghost and m.connected ~= false then
-        local tr = trends[m.key]
-        local loss_hp_s = 0
-        if tr ~= nil and is_finite(tr.hp_per_sec) and tr.hp_per_sec < -0.5 then
-          loss_hp_s = -tr.hp_per_sec
-        end
-        if m.incoming_damage_known == true and is_finite(m.incoming_damage) and m.incoming_damage > 0 then
-          local inc_rate = m.incoming_damage / 3.0
-          if inc_rate > loss_hp_s then
-            loss_hp_s = inc_rate
+      if m ~= nil and not m.dead and not m.ghost then
+        if type(m.hots) == "table" then
+          for _, hot in pairs(m.hots) do
+            if type(hot) == "table" and is_finite(hot.remaining) and hot.remaining > 0 then
+              hot_n = hot_n + 1
+              hot_rems[hot_n] = hot.remaining
+            end
           end
         end
-        if loss_hp_s > 0.5 then
-          local pool = math.max(0, (m.hp or 0) + (m.shield or 0))
-          local surv = pool / loss_hp_s
-          if lowest_survival_sec == nil or surv < lowest_survival_sec then
-            lowest_survival_sec = surv
+        if m.connected ~= false then
+          local tr = trends[m.key]
+          local loss_hp_s = 0
+          if tr ~= nil and is_finite(tr.hp_per_sec) and tr.hp_per_sec < -0.5 then
+            loss_hp_s = -tr.hp_per_sec
           end
+          local m_inc_pct_3s = 0
+          if m.incoming_damage_known == true and is_finite(m.incoming_damage) and m.incoming_damage > 0 then
+            local inc_rate = m.incoming_damage / 3.0
+            if inc_rate > loss_hp_s then
+              loss_hp_s = inc_rate
+            end
+            if (m.max_hp or 0) > 0 then
+              m_inc_pct_3s = -(m.incoming_damage / m.max_hp) * 100
+            end
+          end
+          if loss_hp_s > 0.5 then
+            local pool = math.max(0, (m.hp or 0) + (m.shield or 0))
+            local surv = pool / loss_hp_s
+            if lowest_survival_sec == nil or surv < lowest_survival_sec then
+              lowest_survival_sec = surv
+            end
+          end
+          a_n = a_n + 1
+          a_keys[a_n] = m.key
+          a_hp[a_n] = m.hp_pct or 0
+          a_slope[a_n] = (tr ~= nil and is_finite(tr.pct_per_sec)) and tr.pct_per_sec or 0
+          a_inc[a_n] = m_inc_pct_3s
+        end
+      end
+    end
+
+    -- Precompute valid encounter timeline ETAs once outside the horizon loop
+    local ev_etas = self._ev_etas
+    local ev_n = 0
+    if type(encounter) == "table" and type(encounter.damage_timeline) == "table" then
+      local tl = encounter.damage_timeline
+      for i = 1, #tl do
+        local ev = tl[i]
+        if ev ~= nil and is_finite(ev.eta_sec) and ev.eta_sec >= 0 then
+          ev_n = ev_n + 1
+          ev_etas[ev_n] = ev.eta_sec
         end
       end
     end
@@ -193,12 +216,12 @@ function M.new()
       end
 
       local eff_h = damping_horizon(h)
+      local inc_scale = (h <= 3) and (h / 3.0) or 1.0
 
       -- Project group HP% using damped observed trend & known incoming damage only (never fabricate!)
       local trend_delta_pct = group_pct_s * eff_h
       local inc_delta_pct = 0
       if inc_source ~= "unavailable" and total_inc > 0 and total_max_hp > 0 then
-        local inc_scale = (h <= 3) and (h / 3.0) or 1.0
         inc_delta_pct = -((total_inc * inc_scale) / total_max_hp) * 100
       end
       -- Take conservative delta without double-counting steep downward trend + incoming damage
@@ -212,32 +235,23 @@ function M.new()
       local proj_deficit = (alive_count > 0) and (100 - proj_group_hp_pct) or 0
       local proj_missing_hp = total_max_hp * (proj_deficit / 100)
 
-      -- Members projected <= emergencyPct at horizon h
+      -- Members projected <= emergencyPct at horizon h (using precomputed flat arrays)
       local at_risk = 0
       local at_risk_keys = {}
-      for i = 1, #members do
-        local m = members[i]
-        if m ~= nil and not m.dead and not m.ghost and m.connected ~= false then
-          local tr = trends[m.key]
-          local m_slope = (tr ~= nil and is_finite(tr.pct_per_sec)) and tr.pct_per_sec or 0
-          local m_inc_pct = 0
-          if m.incoming_damage_known == true and (m.max_hp or 0) > 0 and (m.incoming_damage or 0) > 0 then
-            local sc = (h <= 3) and (h / 3.0) or 1.0
-            m_inc_pct = -((m.incoming_damage * sc) / m.max_hp) * 100
-          end
-          local m_trend_pct = m_slope * eff_h
-          local m_delta
-          if m_trend_pct < 0 and m_inc_pct < 0 then
-            m_delta = math.min(m_trend_pct, m_inc_pct)
-          else
-            m_delta = m_trend_pct + m_inc_pct
-          end
-          local proj_m = Util.clamp((m.hp_pct or 0) + m_delta, 0, 100)
-          if proj_m <= emergency_pct then
-            at_risk = at_risk + 1
-            if #at_risk_keys < MAX_AT_RISK_KEYS then
-              at_risk_keys[#at_risk_keys + 1] = m.key
-            end
+      for i = 1, a_n do
+        local m_trend_pct = a_slope[i] * eff_h
+        local m_inc_pct = a_inc[i] * inc_scale
+        local m_delta
+        if m_trend_pct < 0 and m_inc_pct < 0 then
+          m_delta = math.min(m_trend_pct, m_inc_pct)
+        else
+          m_delta = m_trend_pct + m_inc_pct
+        end
+        local proj_m = Util.clamp(a_hp[i] + m_delta, 0, 100)
+        if proj_m <= emergency_pct then
+          at_risk = at_risk + 1
+          if #at_risk_keys < MAX_AT_RISK_KEYS then
+            at_risk_keys[#at_risk_keys + 1] = a_keys[i]
           end
         end
       end
@@ -255,8 +269,19 @@ function M.new()
         end
       end
 
-      local hots_exp = count_hots_expiring(members, h)
-      local tl_events = count_timeline_events(encounter, h)
+      local hots_exp = 0
+      for i = 1, hot_n do
+        if hot_rems[i] <= h then
+          hots_exp = hots_exp + 1
+        end
+      end
+
+      local tl_events = 0
+      for i = 1, ev_n do
+        if ev_etas[i] <= h then
+          tl_events = tl_events + 1
+        end
+      end
 
       -- Per-horizon unknown factors (copy baseline + long horizon flag)
       local unknowns = {}

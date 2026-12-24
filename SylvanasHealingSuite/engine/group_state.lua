@@ -362,6 +362,9 @@ function M.new(adapter)
     clear_table(self._buff_type_rev)
     self._buff_type_cached_at = -1e9
     self._buff_type_adapter = nil
+    self._spec_sets_key = nil
+    self._spec_sets_s3 = nil
+    self._spec_sets_cached_at = nil
     self._last_now = 0
     self._prev_hash = nil
     self._fault_count = 0
@@ -442,14 +445,23 @@ function M.new(adapter)
       self._buff_type_cached_at = now
     end
 
-    -- Spec-declared tracking sets (zero hardcoded spec IDs)
-    local hook_ctx = { combat = combat_state, cfg = cfg, adapter = a }
-    local hot_src = active_spec and (active_spec.hot_aura_ids or (active_spec.combat_state_hooks and active_spec.combat_state_hooks.hot_aura_ids)) or nil
-    local abs_src = active_spec and active_spec.external_absorb_ids or nil
-    local disp_src = active_spec and active_spec.dispel_capabilities or nil
-    normalize_id_set(hot_src, hook_ctx, self._hot_id_set)
-    normalize_id_set(abs_src, hook_ctx, self._absorb_id_set)
-    normalize_dispel_caps(disp_src, hook_ctx, self._dispel_caps)
+    -- Spec-declared tracking sets (cached per spec/season with 2s TTL; zero hardcoded spec IDs)
+    local spec_key = (type(active_spec) == "table") and (active_spec.id or active_spec.key) or nil
+    local s3_flag = (type(cfg) == "table") and (cfg.seasonMode == "season3_ptr" or cfg.season3Experimental == true) or false
+    if self._spec_sets_key ~= spec_key or self._spec_sets_s3 ~= s3_flag
+        or self._spec_sets_cached_at == nil or now < self._spec_sets_cached_at
+        or (now - self._spec_sets_cached_at) >= 2.0 then
+      local hook_ctx = { combat = combat_state, cfg = cfg, adapter = a }
+      local hot_src = active_spec and (active_spec.hot_aura_ids or (active_spec.combat_state_hooks and active_spec.combat_state_hooks.hot_aura_ids)) or nil
+      local abs_src = active_spec and active_spec.external_absorb_ids or nil
+      local disp_src = active_spec and active_spec.dispel_capabilities or nil
+      normalize_id_set(hot_src, hook_ctx, self._hot_id_set)
+      normalize_id_set(abs_src, hook_ctx, self._absorb_id_set)
+      normalize_dispel_caps(disp_src, hook_ctx, self._dispel_caps)
+      self._spec_sets_key = spec_key
+      self._spec_sets_s3 = s3_flag
+      self._spec_sets_cached_at = now
+    end
     local has_hot_watch = (next(self._hot_id_set) ~= nil)
     local has_abs_watch = (next(self._absorb_id_set) ~= nil)
     local has_dispel_watch = (next(self._dispel_caps) ~= nil)

@@ -244,6 +244,7 @@ function M.new()
     local dispel_n = 0
     local injured_n = 0
 
+    -- Pass 1: Core HP, effective HP, role-weighted deficit, subgroups, incoming damage, HoT/absorb coverage, tank tracking
     for i = 1, member_count do
       local m = members[i]
       if m ~= nil then
@@ -258,7 +259,6 @@ function M.new()
           local max_hp = m.max_hp or 0
           local hp_pct = m.hp_pct or 0
           local shield = m.shield or 0
-          local ehp = m.effective_hp or (hp + shield)
           local ehp_pct = m.effective_hp_pct or hp_pct
           local missing = math.max(0, max_hp - hp)
 
@@ -270,10 +270,7 @@ function M.new()
           sum_ehp_pct = sum_ehp_pct + ehp_pct
           self._hp_samples_scratch[alive_count] = hp_pct
 
-          if hp_pct < min_hp_pct then
-            min_hp_pct = hp_pct
-            lowest_member = m
-          elseif lowest_member == nil then
+          if lowest_member == nil or hp_pct < min_hp_pct then
             min_hp_pct = hp_pct
             lowest_member = m
           end
@@ -296,7 +293,6 @@ function M.new()
             self._most_injured[injured_n] = m
           end
 
-          -- Subgroup stats
           sg.alive_count = sg.alive_count + 1
           sg_sum[g] = sg_sum[g] + hp_pct
           sg.total_missing_hp = sg.total_missing_hp + missing
@@ -305,7 +301,6 @@ function M.new()
           if hp_pct <= 50 then sg.below_50 = sg.below_50 + 1 end
           if hp_pct < 99.5 then sg.injured_count = sg.injured_count + 1 end
 
-          -- Incoming damage
           if m.incoming_damage_known == true then
             inc_known_count = inc_known_count + 1
             inc_total = inc_total + (m.incoming_damage or 0)
@@ -315,9 +310,7 @@ function M.new()
             inc_unknown_count = inc_unknown_count + 1
           end
 
-          -- HoT & absorb coverage
-          local has_hot = ((m.hot_count or 0) > 0)
-          if has_hot then
+          if (m.hot_count or 0) > 0 then
             hot_covered_count = hot_covered_count + 1
             sg.hot_covered = sg.hot_covered + 1
             if m.hot_min_remaining and m.hot_min_remaining > 0 and m.hot_min_remaining <= EXPIRING_SOON_SEC then
@@ -328,108 +321,117 @@ function M.new()
             shield_covered_count = shield_covered_count + 1
           end
 
-          -- Bounded per-unit EWMA HP trend (hard cap <= 64)
-          local key = m.key
-          local tr = self._hp_trends[key]
-          if tr == nil then
-            if self._trend_count >= MAX_HP_TRENDS then
-              evict_oldest_trend()
-            end
-            tr = {
-              last_hp = hp,
-              last_hp_pct = hp_pct,
-              last_at = now,
-              hp_per_sec = 0,
-              pct_per_sec = 0,
-              variance = 0,
-              samples = 1,
-            }
-            self._hp_trends[key] = tr
-            self._trend_count = self._trend_count + 1
-          else
-            local dt = now - tr.last_at
-            if dt > 0.001 then
-              local dhp = hp - tr.last_hp
-              local dpct = hp_pct - tr.last_hp_pct
-              local inst_pct_s = dpct / dt
-              local inst_hp_s = dhp / dt
-              if math.abs(inst_pct_s) <= 200 then
-                local alpha = Util.clamp(dt / trend_window, 0.05, 0.85)
-                local diff_pct = inst_pct_s - tr.pct_per_sec
-                tr.hp_per_sec = tr.hp_per_sec * (1 - alpha) + inst_hp_s * alpha
-                tr.pct_per_sec = tr.pct_per_sec * (1 - alpha) + inst_pct_s * alpha
-                tr.variance = tr.variance * (1 - alpha) + (diff_pct * diff_pct) * alpha
-                tr.samples = tr.samples + 1
-              end
-
-              -- Honest observed-delta healing & overhealing estimate
-              if dhp > 0 and (recent_player_cast or has_hot) then
-                eff.observed_effective_hp = eff.observed_effective_hp + dhp
-                eff.sample_count = eff.sample_count + 1
-              elseif dhp == 0 and hp >= max_hp and max_hp > 0 and (has_hot or (recent_player_cast and last_cast.target == m.unit)) then
-                -- Conservative estimate: cap-tick when still receiving active HoT/cast
-                eff.capped_events = eff.capped_events + 1
-                eff.estimated_overheal_hp = eff.estimated_overheal_hp + (max_hp * 0.015)
-                eff.sample_count = eff.sample_count + 1
-              end
-
-              tr.last_hp = hp
-              tr.last_hp_pct = hp_pct
-              tr.last_at = now
-            end
+          if m.role == "tank" and m.connected ~= false and ehp_pct < lowest_tank_ehp_pct then
+            lowest_tank_ehp_pct = ehp_pct
+            lowest_tank = m
           end
+        end
+      end
+    end
 
-          sum_pct_per_sec = sum_pct_per_sec + tr.pct_per_sec
-          sum_hp_per_sec = sum_hp_per_sec + tr.hp_per_sec
-          sum_variance = sum_variance + tr.variance
-          if tr.samples >= 2 then
-            trend_sample_units = trend_sample_units + 1
+    -- Pass 2: Bounded EWMA HP trend & observed-delta efficiency (separate loop keeps LuaJIT register pressure low)
+    local last_cast_target = recent_player_cast and last_cast.target or nil
+    for i = 1, member_count do
+      local m = members[i]
+      if m ~= nil and not m.dead and not m.ghost then
+        local hp = m.hp or 0
+        local max_hp = m.max_hp or 0
+        local hp_pct = m.hp_pct or 0
+        local has_hot = ((m.hot_count or 0) > 0)
+        local key = m.key
+        local tr = self._hp_trends[key]
+        if tr == nil then
+          if self._trend_count >= MAX_HP_TRENDS then
+            evict_oldest_trend()
           end
-          if tr.pct_per_sec < -SPIKE_PCT_PER_SEC then
-            losing_count = losing_count + 1
-          end
-
-          -- Tank survivability tracking
-          if m.role == "tank" and m.connected ~= false then
-            if ehp_pct < lowest_tank_ehp_pct then
-              lowest_tank_ehp_pct = ehp_pct
-              lowest_tank = m
+          tr = {
+            last_hp = hp,
+            last_hp_pct = hp_pct,
+            last_at = now,
+            hp_per_sec = 0,
+            pct_per_sec = 0,
+            variance = 0,
+            samples = 1,
+          }
+          self._hp_trends[key] = tr
+          self._trend_count = self._trend_count + 1
+        else
+          local dt = now - tr.last_at
+          if dt > 0.001 then
+            local dhp = hp - tr.last_hp
+            local inst_pct_s = (hp_pct - tr.last_hp_pct) / dt
+            if math.abs(inst_pct_s) <= 200 then
+              local alpha = Util.clamp(dt / trend_window, 0.05, 0.85)
+              local one_minus = 1 - alpha
+              local diff_pct = inst_pct_s - tr.pct_per_sec
+              tr.hp_per_sec = tr.hp_per_sec * one_minus + (dhp / dt) * alpha
+              tr.pct_per_sec = tr.pct_per_sec * one_minus + inst_pct_s * alpha
+              tr.variance = tr.variance * one_minus + (diff_pct * diff_pct) * alpha
+              tr.samples = tr.samples + 1
             end
-          end
 
-          -- Dispel queue entries
-          local dlist = m.dispellable_debuffs
-          if type(dlist) == "table" and #dlist > 0 then
-            local role_bonus = 10
-            if m.role == "tank" then role_bonus = 30
-            elseif m.role == "healer" then role_bonus = 25 end
-            local hp_bonus = (100 - hp_pct) * 0.4
-            local range_bonus = (m.in_range and 15 or 0) + (m.in_los and 5 or 0)
-            for di = 1, #dlist do
-              local d = dlist[di]
-              local dt_bonus = DISPEL_TYPE_BONUS[d.dispel_type] or 5
-              local exp_bonus = (d.remaining > 0 and d.remaining < 4.0) and 5 or 0
-              dispel_n = dispel_n + 1
-              local de = self._dispel_pool[dispel_n]
-              if de == nil then
-                de = {}
-                self._dispel_pool[dispel_n] = de
-              end
-              de.member = m
-              de.key = m.key
-              de.name = m.name
-              de.role = m.role
-              de.hp_pct = hp_pct
-              de.in_range = m.in_range
-              de.in_los = m.in_los
-              de.spell_id = d.spell_id
-              de.debuff_name = d.name
-              de.dispel_type = d.dispel_type
-              de.remaining = d.remaining
-              de.stacks = d.stacks
-              de.priority = role_bonus + hp_bonus + range_bonus + dt_bonus + exp_bonus
-              self._dispel_queue[dispel_n] = de
+            if dhp > 0 and (recent_player_cast or has_hot) then
+              eff.observed_effective_hp = eff.observed_effective_hp + dhp
+              eff.sample_count = eff.sample_count + 1
+            elseif dhp == 0 and hp >= max_hp and max_hp > 0 and (has_hot or (recent_player_cast and last_cast_target == m.unit)) then
+              eff.capped_events = eff.capped_events + 1
+              eff.estimated_overheal_hp = eff.estimated_overheal_hp + (max_hp * 0.015)
+              eff.sample_count = eff.sample_count + 1
             end
+
+            tr.last_hp = hp
+            tr.last_hp_pct = hp_pct
+            tr.last_at = now
+          end
+        end
+
+        sum_pct_per_sec = sum_pct_per_sec + tr.pct_per_sec
+        sum_hp_per_sec = sum_hp_per_sec + tr.hp_per_sec
+        sum_variance = sum_variance + tr.variance
+        if tr.samples >= 2 then
+          trend_sample_units = trend_sample_units + 1
+        end
+        if tr.pct_per_sec < -SPIKE_PCT_PER_SEC then
+          losing_count = losing_count + 1
+        end
+      end
+    end
+
+    -- Pass 3: Dispel queue entries
+    for i = 1, member_count do
+      local m = members[i]
+      if m ~= nil and not m.dead and not m.ghost then
+        local dlist = m.dispellable_debuffs
+        if type(dlist) == "table" and #dlist > 0 then
+          local hp_pct = m.hp_pct or 0
+          local role_bonus = 10
+          if m.role == "tank" then role_bonus = 30
+          elseif m.role == "healer" then role_bonus = 25 end
+          local base_bonus = role_bonus + (100 - hp_pct) * 0.4 + (m.in_range and 15 or 0) + (m.in_los and 5 or 0)
+          for di = 1, #dlist do
+            local d = dlist[di]
+            local dt_bonus = DISPEL_TYPE_BONUS[d.dispel_type] or 5
+            local exp_bonus = (d.remaining > 0 and d.remaining < 4.0) and 5 or 0
+            dispel_n = dispel_n + 1
+            local de = self._dispel_pool[dispel_n]
+            if de == nil then
+              de = {}
+              self._dispel_pool[dispel_n] = de
+            end
+            de.member = m
+            de.key = m.key
+            de.name = m.name
+            de.role = m.role
+            de.hp_pct = hp_pct
+            de.in_range = m.in_range
+            de.in_los = m.in_los
+            de.spell_id = d.spell_id
+            de.debuff_name = d.name
+            de.dispel_type = d.dispel_type
+            de.remaining = d.remaining
+            de.stacks = d.stacks
+            de.priority = base_bonus + dt_bonus + exp_bonus
+            self._dispel_queue[dispel_n] = de
           end
         end
       end
