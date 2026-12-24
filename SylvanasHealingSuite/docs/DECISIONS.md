@@ -36,3 +36,17 @@
 - **Status:** Accepted
 - **Context:** Encounter drawing must never crash or stall healing analysis, and frame-rate rendering differs from analytical cadence.
 - **Decision:** `RuntimeManager` maintains independent `analysisIntervalMs` (default `50 ms`) and `drawIntervalMs` (default `33 ms`) clocks guarded against backward clock jumps. `tick_draw()` runs inside top-level `pcall`, logging failures to `draw_failures` without modifying or clearing `last_rec`. `tick_analysis()` failures replace `last_rec` with fail-safe `RUNTIME_ERROR` so stale advice is never shown.
+
+## ADR-007: Self-Contained Replay Shim & Dynamic Spec Descriptor Hooks
+- **Date:** 2026-12-24
+- **Status:** Accepted
+- **Context:** Phase E adversarial audit found `telemetry/replay.lua` lazily importing `tests/mock_adapter` (`BUG-16`), and Mistweaver exporting static `dispel_capabilities` (`BUG-06`) and `external_absorb_ids` (`BUG-08`) that hid `Improved Detox` and S3 `Void Cocoon` from `GroupState`.
+- **Decision:** Replace `tests/mock_adapter` in `telemetry/replay.lua` with a self-contained offline replay unit/adapter shim (zero `tests/` coupling in production code). Export `ctx`-aware functions for `dispel_capabilities` and `external_absorb_ids` on the Mistweaver Contract v3 descriptor (matching `core/spec_registry.lua`). Remove hardcoded `BUFF_TYPE_NAMES` integers (`BUG-09`).
+- **Consequences:** Clean production dependency graph, accurate talent/season awareness in `GroupState`, and strict reliance on `adapter:buff_types()` for numeric dispel enums.
+
+## ADR-008: Do Not Force Global `jit.off()` in Production (`[PERF-01]`)
+- **Date:** 2026-12-24
+- **Status:** Accepted
+- **Context:** On Linux LuaJIT 2.1 CLI, default JIT exhibits trace thrashing (`5p 1.425 ms` med vs `0.450 ms` med under `-joff`).
+- **Decision:** Do **not** call `jit.off()` inside production plugin code, because Project Sylvanas's embedded host VM may behave differently from standalone LuaJIT CLI. Report Lua 5.4, LuaJIT default, and LuaJIT `-joff` numbers transparently in `docs/PERFORMANCE_REPORT.md` and target root-trace stability in Phase 2 (`H-17`).
+
