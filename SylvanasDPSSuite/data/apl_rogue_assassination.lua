@@ -1,6 +1,7 @@
 --[[ SylvanasDPSSuite — data/apl_rogue_assassination.lua
-     Authoritative SimulationCraft Midnight Assassination Rogue APL
-     (sourced from simulationcraft/simc ActionPriorityLists/default/rogue_assassination.simc). ]]
+     Curated 30-line combat subset adapted from simulationcraft/simc (midnight branch)
+     ActionPriorityLists/default/rogue_assassination.simc (49 upstream actions;
+     precombat consumables/potions/trinket-sync variables handled outside APL). ]]
 
 return {
   "actions=stealth",

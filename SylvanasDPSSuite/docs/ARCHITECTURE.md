@@ -102,11 +102,11 @@ SylvanasDPSSuite/
 ├── specs/
 │   └── rogue/
 │       ├── spells_rogue.lua          # Verified Midnight 12.x Rogue spell & buff registry
-│       ├── talents_rogue.lua         # Spec, Hero (Deathstalker/Fatebound), Apex, Tier sets
-│       └── assassination.lua         # Assassination Rogue reference module + APL hybrid
+│       ├── talents_rogue.lua         # Spec, Hero (Deathstalker/Fatebound), and Apex detection
+│       └── assassination.lua         # Assassination Rogue reference module + APL diagnostics
 ├── data/
 │   ├── encounters_midnight.lua       # Midnight Season 1/2 mechanic profiles
-│   └── apl_rogue_assassination.lua   # Embedded SimC Assassination APL reference lines
+│   └── apl_rogue_assassination.lua   # Curated 30-line SimC Assassination APL combat subset
 ├── telemetry/
 │   ├── telemetry.lua                 # Snapshots, uptimes, overcaps, JSON/CSV/HTML export
 │   └── replay.lua                    # Offline deterministic simulation & replay harness
@@ -114,10 +114,12 @@ SylvanasDPSSuite/
 │   ├── control_panel.lua             # Sylvanas control panel quick toggles
 │   ├── hud.lua                       # 2D recommendation & reason HUD pill
 │   ├── panels.lua                    # Astro custom_panel renderers (Dashboard/Diag/Profiles)
-│   └── astro_ui.lua                  # Astro window + native Sylvanas menu integration
+│   └── astro_ui.lua                  # Astro window + bidirectional sync + native menu
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── API_CAPABILITIES.md
+│   ├── AUDIT_REPORT.md
+│   ├── FIX_REGISTER.md
 │   ├── ROADMAP.md
 │   ├── DECISIONS.md
 │   ├── RISK_REGISTER.md
@@ -127,11 +129,12 @@ SylvanasDPSSuite/
 │   └── KNOWN_ISSUES.md
 └── tests/
     ├── mock_adapter.lua              # Deterministic Sylvanas/WoW mock environment
-    ├── test_framework.lua            # Lightweight zero-dependency Lua 5.4 test runner
+    ├── test_framework.lua            # Lightweight zero-dependency Lua 5.4 / LuaJIT runner
     ├── test_core_and_engines.lua     # Unit tests for all Brain subsystems
-    ├── test_assassination.lua        # 12+ scenario regression tests + SimC APL parity
+    ├── test_assassination.lua        # 12-scenario regression tests + SimC APL parity
     ├── test_replay_and_telemetry.lua # Replay determinism + JSON/CSV/HTML export tests
-    ├── benchmark.lua                 # 10,000-tick latency & allocation benchmark
+    ├── test_audit_regressions.lua    # 22 adversarial audit regression tests
+    ├── benchmark.lua                 # 10,000-tick latency & post-GC retention benchmark
     └── run_tests.lua                 # Unified test + benchmark entrypoint
 ```
 
@@ -159,7 +162,6 @@ flowchart TD
     Runtime --> Rotation["engine/rotation_engine.lua"]
     Runtime --> Telemetry["telemetry/telemetry.lua"]
 
-    Rotation --> APLEngine["engine/apl_engine.lua"]
     Rotation --> Predictive
     Rotation --> Encounter
     Rotation --> Defensive
@@ -174,7 +176,7 @@ flowchart TD
     Registry --> Assa["specs/rogue/assassination.lua"]
     Assa --> Spells["specs/rogue/spells_rogue.lua"]
     Assa --> Talents["specs/rogue/talents_rogue.lua"]
-    Assa --> APLEngine
+    Assa --> APLEngine["engine/apl_engine.lua"]
 
     UI --> Panels["ui/panels.lua"]
     UI --> HUD["ui/hud.lua"]

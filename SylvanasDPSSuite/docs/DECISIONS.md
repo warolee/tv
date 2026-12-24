@@ -22,5 +22,5 @@
 
 ## ADR-005: Sandboxed `scripts_data/` Persistence + Bundled `astro_custom_ui`
 - **Context**: Project Sylvanas blocks writes outside `scripts_data/` and resolves `require()` relative to the plugin directory.
-- **Decision**: Reuse the proven `scripts_data/SylvanasDPSSuite/user_settings.lua` debounced text-only Lua serializer (`load(..., "t", {})`) from `MythicMechanicsSuite`, bundle `astro_custom_ui/` inside the plugin folder with `theme = "rogue"`, and provide native `core.menu` fallback.
-- **Consequences**: Zero arbitrary code execution on load, automatic persistence across `/reload`, and consistent UX with the rest of `warolee/tv`.
+- **Decision**: Persist settings to `scripts_data/SylvanasDPSSuite/user_settings.lua` using a debounced deterministic serializer (`Util.serialize_lua`) paired with a pure-Lua data-only parser (`Util.parse_lua_data`, zero `load`/`loadstring` execution) and strict schema validation (`Config.validate_and_merge`), bundle `astro_custom_ui/` inside the plugin folder with `theme = "rogue"`, and provide native `core.menu` fallback.
+- **Consequences**: Zero code execution or string-metatable DoS risk on load/import across Lua 5.1, LuaJIT, and Lua 5.4, automatic persistence across `/reload`, and consistent UX with the rest of `warolee/tv`.

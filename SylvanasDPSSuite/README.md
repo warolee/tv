@@ -22,6 +22,7 @@ Production-grade, modular **Project Sylvanas** DPS analysis, predictive encounte
 ```bash
 cd SylvanasDPSSuite
 lua5.4 tests/run_tests.lua
+luajit tests/run_tests.lua
 ```
 
 ## Documentation
@@ -32,6 +33,8 @@ lua5.4 tests/run_tests.lua
 - [DECISIONS.md](docs/DECISIONS.md) — Architecture Decision Records
 - [RISK_REGISTER.md](docs/RISK_REGISTER.md) — Risks & mitigations
 - [TESTING_STRATEGY.md](docs/TESTING_STRATEGY.md) — Test pyramid & scenarios
-- [TEST_REPORT.md](docs/TEST_REPORT.md) — Executed test & benchmark results
+- [AUDIT_REPORT.md](docs/AUDIT_REPORT.md) — Adversarial engineering audit findings & evidence
+- [FIX_REGISTER.md](docs/FIX_REGISTER.md) — Defect remediation & cross-runtime verification tracker
+- [TEST_REPORT.md](docs/TEST_REPORT.md) — Executed Lua 5.4 & LuaJIT 2.1 test and benchmark results
 - [CHANGELOG.md](docs/CHANGELOG.md) — Version history
 - [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) — Documented limitations

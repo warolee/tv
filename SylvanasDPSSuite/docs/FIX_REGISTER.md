@@ -1,0 +1,36 @@
+# Audit Fix Register — SylvanasDPSSuite
+
+Tracks every confirmed defect from the `v1.0.0` (`74f2d02`, tag `sylvanas-dps-v1.0.0-baseline`) adversarial engineering audit through regression test reproduction, remediation commit, and cross-runtime verification (`Lua 5.4.6` + `LuaJIT 2.1.1703358377`).
+
+| ID | Severity | Domain | Summary | Baseline (`74f2d02`) Repro | Fix Commit | Modified Files | Regression Test | Lua 5.4 | LuaJIT 2.1 | Status |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `AUDIT-01` | Critical | SimC APL | Reversed `>?` (min) and `<?` (max) semantics | FAIL (`8>?20 -> 20`) | `09c9f45` | `engine/apl_engine.lua` | `AUDIT-01` | PASS | PASS | Resolved |
+| `AUDIT-02` | Critical | SimC APL | Wrong division (`/` vs `%`), missing `%%` (`fmod`), `^`, `floor`/`ceil`, `+`/`@` | FAIL (`3%2 -> 3`) | `09c9f45` | `engine/apl_engine.lua` | `AUDIT-02` | PASS | PASS | Resolved |
+| `AUDIT-03` | Critical | SimC APL | Parser ignored unbalanced parens, trailing tokens, truncated ops | FAIL (`(1+2` -> true) | `09c9f45` | `engine/apl_engine.lua` | `AUDIT-03` | PASS | PASS | Resolved |
+| `AUDIT-04` | Critical | SimC APL | Unsupported tokens produced TRUE via zero/999 substitution | FAIL (`!buff.unknown.up` -> true) | `09c9f45` | `engine/apl_engine.lua`, `tests/test_core_and_engines.lua` | `AUDIT-04` | PASS | PASS | Resolved |
+| `AUDIT-05` | High | SimC APL | Variable ignored `op=`, `default=`, `condition=`, `value_else=` | FAIL (variable ops) | `09c9f45` | `engine/apl_engine.lua` | `AUDIT-05` | PASS | PASS | Resolved |
+| `AUDIT-06` | High | Replay | `traces_equal` compared only 3 fields | FAIL (missed reason/override/target diffs) | `09c9f45` | `telemetry/replay.lua` | `AUDIT-06` | PASS | PASS | Resolved |
+| `AUDIT-07` | Critical | Lifecycle | Stale `last_rec` survived runtime error and suite disable | FAIL (returned stale `deathmark`) | `09c9f45` | `core/runtime_manager.lua` | `AUDIT-07` | PASS | PASS | Resolved |
+| `AUDIT-08` | Critical | API Contract | `game_time_ms()` multiplied already-ms `core.game_time()` by 1000 | FAIL (`543210000` vs `543210`) | `09c9f45` | `core/api_adapter.lua` | `AUDIT-08/11/12` | PASS | PASS | Resolved |
+| `AUDIT-09` | High | Encounter | Keyword fallback used regex `\|` inside Lua `string.match` | FAIL (`Void Eruption` unmatched) | `09c9f45` | `data/encounters_midnight.lua`, `engine/encounter_engine.lua` | `AUDIT-09/23` | PASS | PASS | Resolved |
+| `AUDIT-10` | High | API / State | 3600s poisons divided to 3.6s; `<1e7` ms clocks broken; missing channel times | FAIL (`3.6` vs `3600`; no channel times) | `09c9f45` | `engine/combat_state.lua`, `engine/target_eval.lua` | `AUDIT-10`, `AUDIT-10b` | PASS | PASS | Resolved |
+| `AUDIT-11` | High | API Contract | `write_data_file` returned `true` when file API missing | FAIL (false-positive write) | `09c9f45` | `core/api_adapter.lua`, `ui/panels.lua` | `AUDIT-08/11/12` | PASS | PASS | Resolved |
+| `AUDIT-12` | High | API Contract | Table-based WoW `LibStub` rejected (`type == "function"`); charge fallback wrong | FAIL (`bigwigs == false`) | `09c9f45` | `core/api_adapter.lua` | `AUDIT-08/11/12` | PASS | PASS | Resolved |
+| `AUDIT-13` | High | Security / Lua | `load`/`loadstring` DoS risk, unvalidated schema types, unquoted keyword keys | FAIL (`cfg.runtime` became string) | `09c9f45` | `core/util.lua`, `core/config.lua`, `core/persistence.lua` | `AUDIT-13` | PASS | PASS | Resolved |
+| `AUDIT-14` | Medium | Lifecycle | Missing `legit_spell_cast` hook, recommend-mode def lockout, clock-jump freeze | FAIL (def lockout bypassed) | `09c9f45` | `main.lua`, `core/runtime_manager.lua`, `engine/defensive_engine.lua` | `AUDIT-14` | PASS | PASS | Resolved |
+| `AUDIT-15` | High | Memory | Unbounded `_hp_history`, `_empowered_dots`, and `LAST_ERROR_AT` caches | FAIL (120 stale entries leaked) | `09c9f45` | `engine/target_eval.lua`, `engine/combat_state.lua`, `core/util.lua` | `AUDIT-15b`, `benchmark.lua` | PASS | PASS | Resolved |
+| `AUDIT-16` | High | Telemetry / JIT | Empty JSON arrays `{}` vs `[]`, control chars, LuaJIT `\000` crash, CSV quoting, OOC overcap bleed | FAIL (`"decisions":{}`; LuaJIT pattern crash) | `09c9f45` | `telemetry/telemetry.lua`, `core/util.lua` | `AUDIT-16` + `jq` | PASS | PASS | Resolved |
+| `AUDIT-17` | High | UI Sync | Profile switches clobbered next frame; dead `kb_cooldowns` & `combo_rot_mode`; `:set` toggle | FAIL (profile reverted next tick) | `09c9f45` | `ui/astro_ui.lua`, `ui/panels.lua`, `ui/control_panel.lua` | `AUDIT-17` | PASS | PASS | Resolved |
+| `AUDIT-18` | Critical | Combat Logic | Empowered Garrote `pmult=1.5` persisted after expiry, blocking ST Garrote & Vanish | FAIL (`mutilate` instead of `garrote`) | `09c9f45` | `engine/combat_state.lua`, `specs/rogue/assassination.lua` | `AUDIT-15/18` | PASS | PASS | Resolved |
+| `AUDIT-19` | Medium | Combat Logic | `allowPooling=false` ignored; action-scoped APL tokens wrong; Feint HP% fallback broken; OOC Stealth guard | FAIL (`pool_energy`; `rupture`; nil Feint) | `09c9f45` | `specs/rogue/assassination.lua`, `engine/defensive_engine.lua` | `AUDIT-19/21`, `AUDIT-19b`, `AUDIT-19c` | PASS | PASS | Resolved |
+| `AUDIT-20` | Medium | Docs / Contract | Docs overstated APL, wrong filenames/fields, unimplemented claims; missing `api_adapter` static check | Audited across 7 docs | `09c9f45` + Docs commit | `tests/test_audit_regressions.lua`, `docs/*`, `README.md`, `data/apl_rogue_assassination.lua` | `AUDIT-20` | PASS | PASS | Resolved |
+| `AUDIT-21` | Medium | Movement / Res | Dead `trackFacing`, ignored `in_los`, missing Mana horizon projection | FAIL (`is_facing == nil`, no LoS wait) | `09c9f45` | `engine/movement.lua`, `engine/resource_pred.lua`, `specs/rogue/assassination.lua` | `AUDIT-19/21`, `AUDIT-21b` | PASS | PASS | Resolved |
+| `AUDIT-22` | Medium | Architecture | Rogue spell IDs/names hardcoded inside shared Brain modules | Verified by source inspection | `09c9f45` | `engine/predictive_engine.lua`, `engine/defensive_engine.lua`, `engine/interrupt_engine.lua`, `engine/encounter_engine.lua`, `engine/rotation_engine.lua`, `telemetry/telemetry.lua`, `specs/rogue/assassination.lua`, `core/runtime_manager.lua` | Full 48-test suite | PASS | PASS | Resolved |
+| `AUDIT-23` | Medium | Encounter | `BigWigs_StopBar` passed bar text while timer stored under bar key | FAIL (cancelled bar remained active) | `09c9f45` | `engine/encounter_engine.lua` | `AUDIT-09/23` | PASS | PASS | Resolved |
+| `AUDIT-24` | Low | QA Harness | `MockAdapter` lacked channel times; benchmark lacked post-GC retention; Scenario 12 partial | Verified by inspection & run | `09c9f45` | `tests/mock_adapter.lua`, `tests/benchmark.lua`, `tests/run_tests.lua`, `tests/test_assassination.lua` | Scenario 12 + `run_tests.lua` | PASS | PASS | Resolved |
+
+## Git Separation & Baseline Preservation
+
+- **Original Baseline Preserved**: Commit `74f2d02` (`v1.0.0`), tagged as `sylvanas-dps-v1.0.0-baseline`.
+- **Functional Corrections Commit**: Commit `09c9f45` (`v1.0.1`) — exclusively verified code fixes and regression tests.
+- **Documentation & Audit Deliverables Commit**: Separate subsequent commit containing `AUDIT_REPORT.md`, `FIX_REGISTER.md`, updated `TEST_REPORT.md`, `KNOWN_ISSUES.md`, `CHANGELOG.md`, and corrected reference documentation.
