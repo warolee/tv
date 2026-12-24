@@ -100,24 +100,33 @@ SylvanasDPSSuite/
 │   ├── predictive_engine.lua         # Multi-horizon (1/3/5/10/15/30s) trade-off solver
 │   └── rotation_engine.lua           # Final decision synthesis + reason/rejected trace
 ├── specs/
+│   ├── init.lua                      # Centralized spec bootstrap (decouples core/ from specs/rogue/*)
+│   ├── _template/
+│   │   └── spec_template.lua         # Unregistered Contract v2 template (placeholder ID 0)
 │   └── rogue/
-│       ├── spells_rogue.lua          # Verified Midnight 12.x Rogue spell & buff registry
-│       ├── talents_rogue.lua         # Spec, Hero (Deathstalker/Fatebound), and Apex detection
-│       └── assassination.lua         # Assassination Rogue reference module + APL diagnostics
+│       ├── spells_rogue.lua          # Verified Midnight 12.x Rogue spell, buff & tier-set IDs
+│       ├── talents_rogue.lua         # Cached talent, Hero (Deathstalker/Fatebound) & tier detection
+│       └── assassination.lua         # Assassination Rogue reference module (Contract v2 + Caustic Spatter)
 ├── data/
 │   ├── encounters_midnight.lua       # Midnight Season 1/2 mechanic profiles
-│   └── apl_rogue_assassination.lua   # Curated 30-line SimC Assassination APL combat subset
+│   └── apl_rogue_assassination.lua   # Curated SimC Assassination APL combat subset (cycle_targets/target_if)
 ├── telemetry/
-│   ├── telemetry.lua                 # Snapshots, uptimes, overcaps, JSON/CSV/HTML export
-│   └── replay.lua                    # Offline deterministic simulation & replay harness
+│   ├── telemetry.lua                 # Dynamic HTML/JSON/CSV exports, diagnostic_summary(), disable-skip
+│   └── replay.lua                    # Pure-data deserialize_recording + deterministic replay harness
 ├── ui/
-│   ├── control_panel.lua             # Sylvanas control panel quick toggles
-│   ├── hud.lua                       # 2D recommendation & reason HUD pill
-│   ├── panels.lua                    # Astro custom_panel renderers (Dashboard/Diag/Profiles)
-│   └── astro_ui.lua                  # Astro window + bidirectional sync + native menu
+│   ├── control_panel.lua             # Sylvanas quick toggles + [ERR]/[CRIT]/[DEG] health badges
+│   ├── hud.lua                       # 2D HUD pill (confidence %, swap target, degraded/error states)
+│   ├── panels.lua                    # Dashboard/Diagnostics/Profiles + verified Export/Import Profile
+│   └── astro_ui.lua                  # Astro window + bidirectional sync (incl. cb_apl_diag, cb_assa_caustic, combo_tier_override)
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── API_CAPABILITIES.md
+│   ├── SPEC_EXTENSION_GUIDE.md
+│   ├── LIVE_VALIDATION_CHECKLIST.md
+│   ├── ORCHESTRATION_PLAN.md
+│   ├── TASK_REGISTER.md
+│   ├── PERFORMANCE_REPORT.md
+│   ├── INTEGRATION_REPORT.md
 │   ├── AUDIT_REPORT.md
 │   ├── FIX_REGISTER.md
 │   ├── ROADMAP.md
@@ -128,19 +137,20 @@ SylvanasDPSSuite/
 │   ├── CHANGELOG.md
 │   └── KNOWN_ISSUES.md
 └── tests/
-    ├── mock_adapter.lua              # Deterministic Sylvanas/WoW mock environment
+    ├── mock_adapter.lua              # Deterministic Sylvanas/WoW mock environment (v1.1.0 parity)
     ├── test_framework.lua            # Lightweight zero-dependency Lua 5.4 / LuaJIT runner
     ├── test_core_and_engines.lua     # Unit tests for all Brain subsystems
     ├── test_assassination.lua        # 12-scenario regression tests + SimC APL parity
     ├── test_replay_and_telemetry.lua # Replay determinism + JSON/CSV/HTML export tests
     ├── test_audit_regressions.lua    # 22 adversarial audit regression tests
-    ├── benchmark.lua                 # 10,000-tick latency & post-GC retention benchmark
-    └── run_tests.lua                 # Unified test + benchmark entrypoint
+    ├── test_phase2_integration.lua   # 12 Phase 2 QA & adversarial integration tests (P2-QA-01..12)
+    ├── benchmark.lua                 # ST/Cleave/AoE/Churn + isolated subsystem benchmark harness
+    └── run_tests.lua                 # Unified 60-test + benchmark entrypoint
 ```
 
 ---
 
-## 4. Dependency Graph
+## 4. Dependency Graph (`v1.1.0` — DFS Verified Acyclic)
 
 ```mermaid
 flowchart TD
@@ -149,7 +159,8 @@ flowchart TD
     Runtime --> Adapter["core/api_adapter.lua"]
     Runtime --> Config["core/config.lua"]
     Runtime --> Persist["core/persistence.lua"]
-    Runtime --> Registry["core/class_registry.lua"]
+    Runtime --> Registry["core/class_registry.lua (Contract v2)"]
+    Runtime --> SpecsInit["specs/init.lua"]
     Runtime --> CombatState["engine/combat_state.lua"]
     Runtime --> TargetEval["engine/target_eval.lua"]
     Runtime --> ResPred["engine/resource_pred.lua"]
@@ -162,6 +173,7 @@ flowchart TD
     Runtime --> Rotation["engine/rotation_engine.lua"]
     Runtime --> Telemetry["telemetry/telemetry.lua"]
 
+    Telemetry --> Config
     Rotation --> Predictive
     Rotation --> Encounter
     Rotation --> Defensive
@@ -173,7 +185,7 @@ flowchart TD
     Predictive --> Encounter
     Predictive --> TargetEval
 
-    Registry --> Assa["specs/rogue/assassination.lua"]
+    SpecsInit --> Assa["specs/rogue/assassination.lua"]
     Assa --> Spells["specs/rogue/spells_rogue.lua"]
     Assa --> Talents["specs/rogue/talents_rogue.lua"]
     Assa --> APLEngine["engine/apl_engine.lua"]
@@ -185,3 +197,12 @@ flowchart TD
     UI --> Telemetry
     UI --> Config
 ```
+
+### Phase 2 (`v1.1.0`) Contract v2 Additions
+
+- **`ClassRegistry.CONTRACT_VERSION = 2`** ([SPEC_EXTENSION_GUIDE.md](SPEC_EXTENSION_GUIDE.md)): validates optional v2 hooks (`combat_state_hooks`, `resource_model`, `defensive_kit.entries`, `interrupt_kit.stops`, `watched_cooldowns`, `cooldown_sync_pairs`, `telemetry_auras`, `config_defaults`, `validate_config`).
+- **Zero Spec Bleed-Through**: `RotationEngine` calls `combat_state:set_spec_hooks(active_spec.combat_state_hooks)` on spec switches and resets to `nil` (neutral empty defaults) on `UNSUPPORTED_SPEC`.
+- **Single-pcall & Batched Fast Paths**: `Util.safe_method` / `safe_method1` use a single `pcall` with a private `NO_METHOD` sentinel; `CombatState` and `TargetEval` use batched zero-closure fast-path `pcall`s with per-field fault-isolated slow paths.
+- **Generalized Kits & Telemetry**: `DefensiveEngine` evaluates `kit.entries` arrays; `InterruptEngine` evaluates priority-sorted `kit.stops` arrays; `ResourcePred` accepts `primary_resource` (`"energy"` / `"mana"`) and `bonus_energy_regen_per_sec`; `Telemetry` dynamically renders sorted, HTML-escaped aura uptime cards from `aura_uptimes_pct`.
+- **SimC `target_if` / `cycle_targets`**: `APLEngine` supports `target_if=max/min/first:<expr>` (ignoring non-finite `NaN`/`±inf` candidates) and `cycle_targets=1` with guaranteed `_eval_target` restoration on error.
+- **Pure-Data Replay**: `Replay.deserialize_recording(text)` parses saved snapshots via `Util.parse_lua_data` (zero `load`/`loadstring`), and `Replay.traces_equal` includes `tier_set`.

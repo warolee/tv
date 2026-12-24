@@ -1,47 +1,26 @@
 # Implementation Roadmap — SylvanasDPSSuite
 
 ## Phase 0 — Discovery & Architecture Validation (Complete)
-- Audit existing `warolee/tv` codebase (`astro_custom_ui`, `MythicMechanicsSuite`, `MidnightFallsDirge`, `ScienceAHBot`).
-- Audit Sylvanas `_api` stubs (`core.lua`, `game_object.lua`, `enums.lua`, `buff_db.lua`, `modules/*`, `utility/*`) and IZI SDK examples (`celestial_unholy_death_knight`, `fire_mage_example`).
-- Verify WoW Midnight 12.x (12.0.5 / 12.1.7) Rogue spell/buff/talent IDs and APLs against `simulationcraft/simc` (`midnight` branch).
-- Install `lua5.4` / `luac5.4` for deterministic offline testing and benchmarking.
-- Produce `ARCHITECTURE.md`, `API_CAPABILITIES.md`, `ROADMAP.md`, `DECISIONS.md`, `RISK_REGISTER.md`, and `TESTING_STRATEGY.md`.
+- Audit existing `warolee/tv` codebase, Sylvanas `_api` stubs, IZI SDK examples, and `simulationcraft/simc` (`midnight`) Rogue data.
+- Install `lua5.4` / `luac5.4` for deterministic offline testing and benchmarking alongside `LuaJIT 2.1`.
 
-## Phase 1 — Core Foundation & Configuration (Complete in v1.0.0)
-- Implement `core/util.lua` (fault boundaries, throttled errors, ring buffers).
-- Implement `core/api_adapter.lua` (strict Live Sylvanas + Offline Mock boundary).
-- Implement `core/config.lua` and `core/persistence.lua` (profiles, import/export, schema-versioned `scripts_data/` save/load).
-- Implement `core/class_registry.lua` (multi-spec DPS & future Healer registration).
+## Phase 1 — Core Foundation, Brain Engines & Assassination v1.0.0–v1.0.1 (Complete)
+- Implemented `core/`, `engine/`, `specs/rogue/`, `data/`, `telemetry/`, and `ui/`.
+- Completed adversarial engineering audit (`v1.0.1`, commit `09c9f45`, docs `a71e959`, tag `sylvanas-dps-v1.0.1-baseline`): 24 defects remediated, `48/48` tests passing on both `Lua 5.4.6` and `LuaJIT 2.1`.
 
-## Phase 2 — Combat State, Targets, Resources & Cooldowns (Complete in v1.0.1)
-- Implement `engine/combat_state.lua` (per-tick snapshot caching, buff/debuff/pandemic tracking, ms/sec clock normalization, TTL-pruned empowered DoT snapshots).
-- Implement `engine/target_eval.lua` (enemy clusters, priority targets, smoothed TTD with heal reset & TTL pruning, channel timestamps, ally triage hook).
-- Implement `engine/resource_pred.lua` (1s/3s/5s/10s/15s/30s Energy/CP/Mana forecasting & overcap checks).
-- Implement `engine/cooldown_mgr.lua` (cooldown & charge forecasting, sync checks, TTD gating, trinkets/racials).
-- Implement `engine/movement.lua` (standing/moving timers, range, facing dot-product, LoS).
+## Phase 2 — Multi-Spec Contracts, Assassination Completion, Performance & Independent QA (`v1.1.0`, Complete)
+- Functional commit `bcfb9a8`, release tag `sylvanas-dps-v1.1.0`.
+- **Wave 1 (Architecture & API Resilience)**: `ClassRegistry.CONTRACT_VERSION = 2`, `specs/init.lua`, unregistered `specs/_template/spec_template.lua`, `docs/SPEC_EXTENSION_GUIDE.md`, generalized `defensive_kit.entries` & `interrupt_kit.stops`, `ResourcePred` `primary_resource`/`bonus_energy_regen_per_sec`, `Util.safe_num`/`safe_method`/`safe_method1` (single-`pcall`), sanitized/cached `APIAdapter` (`get_spell_resource_cost`, `get_equipped_item_ids`, 5s `capabilities()`, cached `degraded_capabilities()`), `MockAdapter` parity, updated `API_CAPABILITIES.md`, and `LIVE_VALIDATION_CHECKLIST.md`.
+- **Wave 2 (Assassination Rogue & Performance/Telemetry)**: Midnight tier-set IDs (`1264856`, `1264857`, `1296590`, `1296591`) & 4-tier detection + Garrote 35/45 gating + `mid2_2pc` chain awareness; Caustic Spatter (`421975`/`421976`) AoE routing & Kingsbane routing; `APLEngine` `target_if=max/min/first` & `cycle_targets=1` & `ev:reset()`; `Assassination.build_descriptor(adapter)`; batched fast-path `CombatState`/`TargetEval` (`LuaJIT 2.1` ST `-31.7%`, AoE `-32.8%`); bounded caches (`_hp_history <= 256`, `_empowered_dots <= 128`, talent `<= 16`, racial 10s TTL); dynamic HTML aura cards, `diagnostic_summary()`, disabled-telemetry alloc skip, pure-data `Replay.deserialize_recording` + `replay_recorded_snapshots`, and Cleave/Churn benchmark suite.
+- **Wave 3 (UI & Diagnostics)**: `cb_apl_diag`, `cb_assa_caustic`, `combo_tier_override` bidirectional sync; upgraded Dashboard (confidence bar, tier set, degraded banners, dynamic uptimes), Diagnostics (buffer fills, prediction comparisons), Profiles (verified Export/Import), HUD (`SWAP ->`, confidence %, amber/red status), and ControlPanel health badges.
+- **Wave 4–5 (Independent QA & Release)**: `tests/test_phase2_integration.lua` (`P2-QA-01`..`P2-QA-12`), DFS cycle check & static scan, remediation of all 5 confirmed defects + Low cleanups, `60/60` tests passing on both `Lua 5.4.6` and `LuaJIT 2.1`, and `jq` JSON verification.
 
-## Phase 3 — Encounter, Defensive, Interrupt & Predictive Engines (Complete in v1.0.1)
-- Implement `engine/encounter_engine.lua` (BW/DBM bridge with table-LibStub + bar-text cancellation, plain keyword heuristics, Midnight profiles, spec-agnostic explainable overrides).
-- Implement `engine/defensive_engine.lua` (physical/magical incoming damage, HP% Feint/Evasion fallback when `health_prediction` is absent, spec-declared defensive kit).
-- Implement `engine/interrupt_engine.lua` (interruptible cast scanner, progress gating, channel-conflict warnings, spec-declared interrupt kit).
-- Implement `engine/predictive_engine.lua` (1s–30s horizon evaluator comparing immediate vs delayed actions via spec-declared `cooldown_sync_pairs`).
+## Phase 3 — Live Client Validation & Patch Hardening (`v1.1.x`, Planned)
+- Execute all 13 sections of [LIVE_VALIDATION_CHECKLIST.md](LIVE_VALIDATION_CHECKLIST.md) inside Project Sylvanas on live WoW Midnight `12.1.7` (starting with Section 1: `core.time()` seconds vs ms).
+- Confirm live `core.spell_book.get_spell_costs(703)` return shape and hidden tier-set passive visibility; record live `eval_time_us` frame timings and layout checks.
+- Resolve Low backlog items: Thistle Tea AoE `targets.global_ttd < 10`, `engine/movement.lua` `compute_facing` NaN guard, weapon-subclass dagger check for `fan_of_knives`, and `core/persistence.lua` profile file helper extraction.
 
-## Phase 4 — SimC APL Engine & Rotation Synthesis (Complete in v1.0.1)
-- Implement `engine/apl_engine.lua` (SimC `%`/`%%`/`<?`/`>?`/`^`/`floor`/`ceil`/`+`/`@` operators, strict parser validation, Kleene 3-valued taint propagation, full SimC variable operations, action-scoped DoT tokens).
-- Implement `engine/rotation_engine.lua` (unified recommendation pipeline with `reason_code`, `reason`, `alternatives_rejected`, and `encounter_overrides`).
-
-## Phase 5 — Assassination Rogue Reference Module (Complete in v1.0.1)
-- Implement `specs/rogue/spells_rogue.lua` and `specs/rogue/talents_rogue.lua` (Midnight 12.1.7 verified IDs).
-- Implement `specs/rogue/assassination.lua` (Deathstalker + Fatebound, Implacable Apex, Improved Garrote snapshotting with expiry reset, Crimson Tempest bleed spreading, Deathmark+Kingsbane+Vanish sync, Darkest Night 7-CP pooling/FoK 1-CP cap, Envenom chaining, Thistle Tea, Mark for Death, Poisons, Tricks of the Trade).
-- Embed curated 30-line `data/apl_rogue_assassination.lua` subset and validate SimC parity.
-
-## Phase 6 — UI, Telemetry, Replay & Adversarial QA Audit (Complete in v1.0.1)
-- Implement `ui/astro_ui.lua` (bidirectional `push_to_menu` sync, `combo_rot_mode`, `kb_cooldowns` reconciliation), `ui/panels.lua`, `ui/hud.lua`, `ui/control_panel.lua`.
-- Implement `telemetry/telemetry.lua` (RFC 8259 JSON, RFC 4180 CSV, HTML audit with errors) and `telemetry/replay.lua` (deep structural determinism comparison).
-- Run 48 automated tests + 10k-tick steady-state retention benchmarks on both `Lua 5.4.6` and `LuaJIT 2.1`; record results in `AUDIT_REPORT.md`, `FIX_REGISTER.md`, and `TEST_REPORT.md`.
-
-## Phase 7 — Future Spec & Feature Expansion (Post-v1.0.1)
-- Add Midnight tier-set bonus detection and `Caustic Spatter` (`421976`) target-priority routing in `specs/rogue/assassination.lua`.
-- Add `specs/rogue/outlaw.lua` and `specs/rogue/subtlety.lua`.
-- Add Healer archetype module (`role = "healer"`) leveraging `TargetEval.allies`, `ResourcePred` Mana horizons, and `DefensiveEngine` triage.
-- Integrate Warcraft Logs CSV/JSON import into `telemetry/replay.lua` for automated post-raid rotation diffing and execute live WoW Midnight client validation.
+## Phase 4 — Multi-Specialization Expansion (`v1.2.0+`, Planned)
+- Implement `specs/rogue/outlaw.lua` and `specs/rogue/subtlety.lua` using `specs/_template/spec_template.lua` and Contract v2.
+- Implement first Healer archetype (`role = "healer"`) leveraging `TargetEval.allies`, `ResourcePred` Mana horizons, `DefensiveEngine` triage, and dynamic HTML aura uptime cards.
+- Add Warcraft Logs CSV/JSON import into `telemetry/replay.lua` for automated post-raid rotation diffing.
