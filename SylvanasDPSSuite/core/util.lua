@@ -1,11 +1,31 @@
 --[[ SylvanasDPSSuite — core/util.lua
-     Fault boundaries, throttled error logging, safe math, serialization,
-     and bounded ring-buffer utilities. Zero Sylvanas global assumptions. ]]
+     Fault boundaries, throttled error logging, safe math, deterministic
+     pure-data Lua serialization/parsing (zero code execution), RFC 8259 JSON
+     encoding, RFC 4180 CSV escaping, and bounded ring-buffer utilities. ]]
 
 local M = {}
 
 local LAST_ERROR_AT = {}
+local LAST_ERROR_COUNT = 0
+local MAX_ERROR_LABELS = 256
 local DEFAULT_THROTTLE_SEC = 2.0
+
+local LUA_KEYWORDS = {
+  ["and"] = true, ["break"] = true, ["do"] = true, ["else"] = true,
+  ["elseif"] = true, ["end"] = true, ["false"] = true, ["for"] = true,
+  ["function"] = true, ["goto"] = true, ["if"] = true, ["in"] = true,
+  ["local"] = true, ["nil"] = true, ["not"] = true, ["or"] = true,
+  ["repeat"] = true, ["return"] = true, ["then"] = true, ["true"] = true,
+  ["until"] = true, ["while"] = true,
+}
+
+local JSON_ARRAY_MT = { _is_json_array = true }
+
+--- Tag a table (especially an empty one) so encode_json emits `[]` instead of `{}`.
+function M.json_array(t)
+  t = t or {}
+  return setmetatable(t, JSON_ARRAY_MT)
+end
 
 local function default_clock()
   if type(os) == "table" and type(os.clock) == "function" then
@@ -14,11 +34,18 @@ local function default_clock()
   return 0
 end
 
+local function record_throttle(label, t)
+  if LAST_ERROR_AT[label] == nil then
+    if LAST_ERROR_COUNT >= MAX_ERROR_LABELS then
+      LAST_ERROR_AT = {}
+      LAST_ERROR_COUNT = 0
+    end
+    LAST_ERROR_COUNT = LAST_ERROR_COUNT + 1
+  end
+  LAST_ERROR_AT[label] = t
+end
+
 --- Safe call with throttled error logging via optional logger callback.
----@param label string
----@param fn function
----@param ctx? table { throttle?: number, now?: fun():number, warn?: fun(msg:string), on_error?: fun(label:string, err:any) }
----@return any|nil
 function M.safe_call(label, fn, ctx)
   if type(fn) ~= "function" then
     return nil
@@ -31,8 +58,8 @@ function M.safe_call(label, fn, ctx)
   local t = now_fn()
   local throttle = (ctx and ctx.throttle) or DEFAULT_THROTTLE_SEC
   local last = LAST_ERROR_AT[label] or -1e9
-  if t - last >= throttle then
-    LAST_ERROR_AT[label] = t
+  if t < last or (t - last) >= throttle then
+    record_throttle(label, t)
     local msg = string.format("[SylvanasDPSSuite] %s failed: %s", tostring(label), tostring(res))
     if ctx and type(ctx.warn) == "function" then
       pcall(ctx.warn, msg)
@@ -45,10 +72,6 @@ function M.safe_call(label, fn, ctx)
 end
 
 --- Boolean-returning safe wrapper for tick/render callbacks.
----@param label string
----@param fn function
----@param ctx? table
----@return boolean ok, any err_or_res
 function M.try(label, fn, ctx)
   if type(fn) ~= "function" then
     return false, "not a function"
@@ -61,8 +84,8 @@ function M.try(label, fn, ctx)
   local t = now_fn()
   local throttle = (ctx and ctx.throttle) or DEFAULT_THROTTLE_SEC
   local last = LAST_ERROR_AT[label] or -1e9
-  if t - last >= throttle then
-    LAST_ERROR_AT[label] = t
+  if t < last or (t - last) >= throttle then
+    record_throttle(label, t)
     local msg = string.format("[SylvanasDPSSuite] %s failed: %s", tostring(label), tostring(res))
     if ctx and type(ctx.warn) == "function" then
       pcall(ctx.warn, msg)
@@ -76,6 +99,7 @@ end
 
 function M.reset_error_throttle()
   LAST_ERROR_AT = {}
+  LAST_ERROR_COUNT = 0
 end
 
 function M.clamp(x, lo, hi)
@@ -118,6 +142,10 @@ function M.is_array(t)
   if type(t) ~= "table" then
     return false
   end
+  local mt = getmetatable(t)
+  if mt == JSON_ARRAY_MT then
+    return true
+  end
   local n = #t
   if n == 0 then
     return false
@@ -158,7 +186,27 @@ function M.fmt_num(n)
   return string.format("%.17g", n)
 end
 
---- Deterministic Lua table serializer (text-only round-trip).
+--- Cross-version (Lua 5.1 / LuaJIT / Lua 5.4) deterministic string literal escaper.
+local function lua_quote(s)
+  local out = { '"' }
+  for i = 1, #s do
+    local b = string.byte(s, i)
+    if b == 92 then out[#out + 1] = "\\\\"
+    elseif b == 34 then out[#out + 1] = '\\"'
+    elseif b == 10 then out[#out + 1] = "\\n"
+    elseif b == 13 then out[#out + 1] = "\\r"
+    elseif b == 9 then out[#out + 1] = "\\t"
+    elseif b < 32 or b >= 127 then
+      out[#out + 1] = string.format("\\%03d", b)
+    else
+      out[#out + 1] = string.char(b)
+    end
+  end
+  out[#out + 1] = '"'
+  return table.concat(out)
+end
+
+--- Deterministic Lua table serializer (text-only, Lua 5.1/5.4 safe, keyword-safe).
 function M.serialize_lua(v, depth)
   depth = depth or 0
   if depth > 24 then
@@ -168,9 +216,9 @@ function M.serialize_lua(v, depth)
   if tv == "nil" then return "nil" end
   if tv == "boolean" then return v and "true" or "false" end
   if tv == "number" then return M.fmt_num(v) end
-  if tv == "string" then return string.format("%q", v) end
+  if tv == "string" then return lua_quote(v) end
   if tv ~= "table" then return "nil" end
-  if M.is_array(v) then
+  if M.is_array(v) and #v > 0 then
     local parts = {}
     for i = 1, #v do
       parts[i] = M.serialize_lua(v[i], depth + 1)
@@ -188,7 +236,7 @@ function M.serialize_lua(v, depth)
     local val = v[k]
     if val ~= nil then
       local ks
-      if type(k) == "string" and k:match("^[%a_][%w_]*$") then
+      if type(k) == "string" and k:match("^[%a_][%w_]*$") and not LUA_KEYWORDS[k] then
         ks = k .. "="
       else
         ks = "[" .. M.serialize_lua(k, depth + 1) .. "]="
@@ -199,16 +247,244 @@ function M.serialize_lua(v, depth)
   return "{" .. table.concat(parts, ",") .. "}"
 end
 
---- Minimal JSON encoder (handles strings, numbers, booleans, arrays, objects).
+--- Pure-Lua data-only parser for serialized Lua tables (ZERO code execution,
+--- immune to loops/string-metatable DoS, identical across Lua 5.1/LuaJIT/5.4).
+function M.parse_lua_data(text, opts)
+  if type(text) ~= "string" or text == "" or text:sub(1, 1) == "\27" then
+    return nil, "empty or binary input"
+  end
+  local max_len = (opts and opts.max_bytes) or 262144
+  if #text > max_len then
+    return nil, "input exceeds max size"
+  end
+  local max_depth = (opts and opts.max_depth) or 32
+  local pos = 1
+  local n = #text
+
+  local function skip_ws()
+    while pos <= n do
+      local ch = text:sub(pos, pos)
+      if ch == " " or ch == "\t" or ch == "\n" or ch == "\r" then
+        pos = pos + 1
+      elseif text:sub(pos, pos + 1) == "--" then
+        pos = pos + 2
+        while pos <= n and text:sub(pos, pos) ~= "\n" do
+          pos = pos + 1
+        end
+      else
+        break
+      end
+    end
+  end
+
+  local parse_value
+
+  local function parse_string()
+    local q = text:sub(pos, pos)
+    pos = pos + 1
+    local buf = {}
+    while pos <= n do
+      local ch = text:sub(pos, pos)
+      if ch == q then
+        pos = pos + 1
+        return table.concat(buf)
+      elseif ch == "\\" then
+        pos = pos + 1
+        if pos > n then return nil, "unterminated escape" end
+        local esc = text:sub(pos, pos)
+        if esc == "n" then buf[#buf + 1] = "\n"; pos = pos + 1
+        elseif esc == "r" then buf[#buf + 1] = "\r"; pos = pos + 1
+        elseif esc == "t" then buf[#buf + 1] = "\t"; pos = pos + 1
+        elseif esc == "\\" then buf[#buf + 1] = "\\"; pos = pos + 1
+        elseif esc == '"' then buf[#buf + 1] = '"'; pos = pos + 1
+        elseif esc == "'" then buf[#buf + 1] = "'"; pos = pos + 1
+        elseif esc == "b" then buf[#buf + 1] = "\b"; pos = pos + 1
+        elseif esc == "f" then buf[#buf + 1] = "\f"; pos = pos + 1
+        elseif esc == "\n" then buf[#buf + 1] = "\n"; pos = pos + 1
+        elseif esc:match("%d") then
+          local digits = text:match("^%d%d?%d?", pos)
+          local code = tonumber(digits)
+          if not code or code > 255 then return nil, "invalid decimal escape" end
+          buf[#buf + 1] = string.char(code)
+          pos = pos + #digits
+        else
+          return nil, "unsupported escape \\" .. esc
+        end
+      elseif ch == "\n" or ch == "\r" then
+        return nil, "unescaped newline in string"
+      else
+        buf[#buf + 1] = ch
+        pos = pos + 1
+      end
+    end
+    return nil, "unterminated string"
+  end
+
+  local function parse_number()
+    local s, e = text:find("^[%+%-]?%d*%.?%d+[eE][%+%-]?%d+", pos)
+    if not s then
+      s, e = text:find("^[%+%-]?%d+%.?%d*", pos)
+    end
+    if not s then
+      s, e = text:find("^[%+%-]?%.%d+", pos)
+    end
+    if not s then
+      return nil, "invalid number at " .. pos
+    end
+    local num = tonumber(text:sub(s, e))
+    if not num or num ~= num or num == math.huge or num == -math.huge then
+      return nil, "non-finite number at " .. pos
+    end
+    pos = e + 1
+    return num
+  end
+
+  local function parse_table(depth)
+    if depth > max_depth then
+      return nil, "nesting depth exceeded"
+    end
+    pos = pos + 1 -- skip '{'
+    local tbl = {}
+    local array_idx = 1
+    skip_ws()
+    if pos <= n and text:sub(pos, pos) == "}" then
+      pos = pos + 1
+      return tbl
+    end
+    while pos <= n do
+      skip_ws()
+      if text:sub(pos, pos) == "}" then
+        pos = pos + 1
+        return tbl
+      end
+      local ch = text:sub(pos, pos)
+      if ch == "[" then
+        pos = pos + 1
+        skip_ws()
+        local k, kerr = parse_value(depth + 1)
+        if kerr then return nil, kerr end
+        if k == nil then return nil, "nil table key at " .. pos end
+        skip_ws()
+        if text:sub(pos, pos) ~= "]" then
+          return nil, "expected ']' at " .. pos
+        end
+        pos = pos + 1
+        skip_ws()
+        if text:sub(pos, pos) ~= "=" then
+          return nil, "expected '=' after key at " .. pos
+        end
+        pos = pos + 1
+        skip_ws()
+        local val, verr = parse_value(depth + 1)
+        if verr then return nil, verr end
+        tbl[k] = val
+      else
+        -- Look ahead for bare `ident = val`
+        local s, e = text:find("^[%a_][%w_]*", pos)
+        local is_named = false
+        if s then
+          local ident = text:sub(s, e)
+          if not LUA_KEYWORDS[ident] then
+            local save = pos
+            pos = e + 1
+            skip_ws()
+            if text:sub(pos, pos) == "=" and text:sub(pos, pos + 1) ~= "==" then
+              is_named = true
+              pos = pos + 1
+              skip_ws()
+              local val, verr = parse_value(depth + 1)
+              if verr then return nil, verr end
+              tbl[ident] = val
+            else
+              pos = save
+            end
+          end
+        end
+        if not is_named then
+          local val, verr = parse_value(depth + 1)
+          if verr then return nil, verr end
+          tbl[array_idx] = val
+          array_idx = array_idx + 1
+        end
+      end
+      skip_ws()
+      local sep = text:sub(pos, pos)
+      if sep == "," or sep == ";" then
+        pos = pos + 1
+      elseif sep == "}" then
+        pos = pos + 1
+        return tbl
+      else
+        return nil, "expected ',' or '}' at " .. pos
+      end
+    end
+    return nil, "unterminated table"
+  end
+
+  parse_value = function(depth)
+    skip_ws()
+    if pos > n then
+      return nil, "unexpected end of input"
+    end
+    local ch = text:sub(pos, pos)
+    if ch == "{" then
+      return parse_table(depth)
+    elseif ch == '"' or ch == "'" then
+      return parse_string()
+    elseif ch:match("[%d%.%+%-]") then
+      return parse_number()
+    elseif text:sub(pos, pos + 3) == "true" and not text:sub(pos + 4, pos + 4):match("[%w_]") then
+      pos = pos + 4
+      return true
+    elseif text:sub(pos, pos + 4) == "false" and not text:sub(pos + 5, pos + 5):match("[%w_]") then
+      pos = pos + 5
+      return false
+    elseif text:sub(pos, pos + 2) == "nil" and not text:sub(pos + 3, pos + 3):match("[%w_]") then
+      pos = pos + 3
+      return nil
+    end
+    return nil, "unexpected token at position " .. pos
+  end
+
+  skip_ws()
+  if text:sub(pos, pos + 5) == "return" and not text:sub(pos + 6, pos + 6):match("[%w_]") then
+    pos = pos + 6
+    skip_ws()
+  end
+  local val, err = parse_value(0)
+  if err then
+    return nil, err
+  end
+  skip_ws()
+  if text:sub(pos, pos) == ";" then
+    pos = pos + 1
+    skip_ws()
+  end
+  if pos <= n then
+    return nil, "trailing characters at position " .. pos
+  end
+  return val, nil
+end
+
+--- RFC 8259 JSON string escaper (escapes all ASCII control chars U+0000..U+001F).
+--- Uses a byte loop rather than a Lua pattern containing `\000` (which breaks Lua 5.1/LuaJIT).
 local function json_escape(s)
-  return s
-    :gsub("\\", "\\\\")
-    :gsub('"', '\\"')
-    :gsub("\b", "\\b")
-    :gsub("\f", "\\f")
-    :gsub("\n", "\\n")
-    :gsub("\r", "\\r")
-    :gsub("\t", "\\t")
+  local str = tostring(s)
+  local out = {}
+  for i = 1, #str do
+    local b = string.byte(str, i)
+    if b == 92 then out[#out + 1] = "\\\\"
+    elseif b == 34 then out[#out + 1] = '\\"'
+    elseif b == 8 then out[#out + 1] = "\\b"
+    elseif b == 12 then out[#out + 1] = "\\f"
+    elseif b == 10 then out[#out + 1] = "\\n"
+    elseif b == 13 then out[#out + 1] = "\\r"
+    elseif b == 9 then out[#out + 1] = "\\t"
+    elseif b < 32 then out[#out + 1] = string.format("\\u%04x", b)
+    else out[#out + 1] = string.char(b)
+    end
+  end
+  return table.concat(out)
 end
 
 function M.encode_json(v, depth)
@@ -250,8 +526,16 @@ function M.encode_json(v, depth)
   return "{" .. table.concat(parts, ",") .. "}"
 end
 
+--- RFC 4180 CSV field escaper.
+function M.csv_escape(v)
+  local s = tostring(v == nil and "" or v)
+  if s:find('[,"\n\r]') then
+    return '"' .. s:gsub('"', '""') .. '"'
+  end
+  return s
+end
+
 --- Bounded ring buffer to avoid unbounded allocations in long fights.
----@param capacity integer
 function M.new_ring_buffer(capacity)
   local cap = math.max(1, capacity or 128)
   local buf = { _cap = cap, _head = 0, _count = 0, _items = {} }

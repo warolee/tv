@@ -43,6 +43,10 @@ function M.new(adapter, initial_cfg)
     role = "dps",
     watched_cooldowns = Assassination.watched_cooldowns,
     count_active_bleeds = Assassination.count_active_bleeds,
+    cooldown_sync_pairs = Assassination.cooldown_sync_pairs,
+    defensive_kit = Assassination.defensive_kit,
+    interrupt_kit = Assassination.interrupt_kit,
+    telemetry_auras = Assassination.telemetry_auras,
     has_venomous_wounds = true,
     recommend = Assassination.recommend,
   })
@@ -72,6 +76,23 @@ function M.new(adapter, initial_cfg)
     registry = registry,
   })
 
+  local function make_system_idle(reason_code, reason)
+    return {
+      action_id = "wait",
+      spell_id = 0,
+      spell_name = "Wait",
+      category = "wait",
+      target = nil,
+      reason_code = reason_code,
+      reason = reason,
+      confidence = 1.0,
+      alternatives_rejected = {},
+      encounter_overrides = {},
+      unsupported_expressions = {},
+      eval_time_us = 0,
+    }
+  end
+
   local rm = {
     adapter = adapter,
     config = cfg,
@@ -94,6 +115,7 @@ function M.new(adapter, initial_cfg)
     last_ctx = nil,
     assist_active = false,
     _next_eval_at = 0,
+    _last_eval_at = 0,
     _last_assist_cast_at = 0,
   }
 
@@ -123,8 +145,15 @@ function M.new(adapter, initial_cfg)
       combat_state:on_spell_cast(spell_id, caster, target)
       local me = adapter:get_local_player()
       if me and caster == me and spell_id and spell_id > 0 then
+        local now = adapter:now()
         local sname = adapter:get_spell_name(spell_id) or tostring(spell_id)
-        telemetry:record_player_cast(spell_id, sname, adapter:now())
+        local in_combat = self.last_snap and self.last_snap.in_combat == true
+        telemetry:record_player_cast(spell_id, sname, now, in_combat)
+        local active_spec = registry:active()
+        local def_kit = active_spec and active_spec.defensive_kit and active_spec.defensive_kit() or nil
+        if defensive:is_defensive_spell(spell_id, def_kit) then
+          defensive:mark_used(now, cfg)
+        end
       end
     end, err_ctx)
   end
@@ -134,6 +163,9 @@ function M.new(adapter, initial_cfg)
       return false
     end
     local now = snap and snap.now or adapter:now()
+    if now < self._last_assist_cast_at then
+      self._last_assist_cast_at = 0
+    end
     if (now - self._last_assist_cast_at) < 0.12 then
       return false
     end
@@ -158,21 +190,29 @@ function M.new(adapter, initial_cfg)
   end
 
   function rm:tick()
-    local res_rec
-    Util.try("RuntimeManager.tick", function()
+    local res_rec = nil
+    local ok, err = Util.try("RuntimeManager.tick", function()
       persist:try_flush()
       if cfg.runtime.enabled == false then
+        self.last_snap = nil
+        self.last_ctx = nil
+        self.last_rec = make_system_idle("SUITE_DISABLED", "SylvanasDPSSuite is disabled")
+        res_rec = self.last_rec
         return
       end
       local now = adapter:now()
       local throttle_sec = (cfg.runtime.tickThrottleMs or 0) / 1000
-      if throttle_sec > 0 and now < self._next_eval_at then
-        res_rec = self.last_rec
-        return
-      end
       if throttle_sec > 0 then
+        if now < self._last_eval_at then
+          self._next_eval_at = 0
+        end
+        if now < self._next_eval_at and self.last_rec then
+          res_rec = self.last_rec
+          return
+        end
         self._next_eval_at = now + throttle_sec
       end
+      self._last_eval_at = now
 
       local snap = combat_state:capture(cfg)
       local rec, ctx = rotation:evaluate(cfg, snap)
@@ -186,6 +226,13 @@ function M.new(adapter, initial_cfg)
       end
       res_rec = rec
     end, err_ctx)
+
+    if not ok then
+      self.last_snap = nil
+      self.last_ctx = nil
+      self.last_rec = make_system_idle("RUNTIME_ERROR", "Tick failed: " .. tostring(err))
+      return self.last_rec
+    end
     return res_rec or self.last_rec
   end
 

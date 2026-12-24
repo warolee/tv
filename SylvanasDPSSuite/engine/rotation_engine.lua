@@ -69,11 +69,14 @@ function M.new(deps)
       has_venomous_wounds = active_spec.has_venomous_wounds,
     })
 
-    local prediction = self._predictive:evaluate(snap, targets, res_pred, cooldowns, encounter, cfg)
+    local sync_pairs = active_spec.cooldown_sync_pairs and active_spec.cooldown_sync_pairs() or nil
+    local prediction = self._predictive:evaluate(snap, targets, res_pred, cooldowns, encounter, cfg, sync_pairs)
 
     -- Interrupt & Defensive checks (highest priority when active in combat)
-    local int_rec, int_conflict = self._interrupt:evaluate(snap, targets, cfg, self._combat_state)
-    local def_rec = self._defensive:evaluate(snap, encounter, cfg, self._combat_state)
+    local int_kit = active_spec.interrupt_kit and active_spec.interrupt_kit() or nil
+    local def_kit = active_spec.defensive_kit and active_spec.defensive_kit() or nil
+    local int_rec, int_conflict = self._interrupt:evaluate(snap, targets, cfg, self._combat_state, int_kit)
+    local def_rec = self._defensive:evaluate(snap, encounter, cfg, self._combat_state, def_kit)
 
     local ctx = {
       adapter = self._adapter,
@@ -87,6 +90,7 @@ function M.new(deps)
       encounter = encounter,
       prediction = prediction,
       interrupt_conflict = int_conflict,
+      telemetry_auras = active_spec.telemetry_auras and active_spec.telemetry_auras() or nil,
     }
 
     local rec, spec_diag = active_spec.recommend(ctx)

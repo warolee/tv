@@ -71,6 +71,8 @@ function M.make_unit(spec)
   function u:get_active_channel_spell_id() return self._cast_id end
   function u:get_active_spell_cast_start_time() return self._cast_start end
   function u:get_active_spell_cast_end_time() return self._cast_end end
+  function u:get_active_channel_cast_start_time() return self._cast_start end
+  function u:get_active_channel_cast_end_time() return self._cast_end end
   function u:get_name() return self._name end
   function u:get_npc_id() return self._npc_id end
   function u:get_class() return self._class_id end

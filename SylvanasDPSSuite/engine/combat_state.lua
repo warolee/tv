@@ -14,7 +14,33 @@ local function safe(fn, fallback)
   return fallback
 end
 
-local function index_auras(unit, now, kind)
+local function normalize_aura_times(exp, dur, now, game_time_ms)
+  local rem = 0
+  local exp_is_ms = false
+  if exp > 0 then
+    local has_distinct_ms = type(game_time_ms) == "number" and math.abs(game_time_ms - now * 1000) > 1000
+    if has_distinct_ms and math.abs(exp - game_time_ms) < math.abs(exp - now) then
+      exp_is_ms = true
+      rem = (exp - game_time_ms) / 1000
+    elseif exp > 1e7 and now < 1e7 then
+      exp_is_ms = true
+      rem = (exp / 1000) - now
+    else
+      rem = exp - now
+    end
+    if rem < 0 then rem = 0 end
+  elseif dur == 0 then
+    rem = 999
+  end
+  if exp_is_ms and dur > 100 then
+    dur = dur / 1000
+  elseif dur > 10000 then
+    dur = dur / 1000
+  end
+  return rem, dur
+end
+
+local function index_auras(unit, now, game_time_ms, kind)
   local map = {}
   if not unit then return map end
   local list
@@ -36,21 +62,7 @@ local function index_auras(unit, now, kind)
     if a then
       local id = a.buff_id or a.spell_id
       if id then
-        local exp = a.expire_time or 0
-        local rem = 0
-        if exp > 0 then
-          -- Sylvanas expire_time may be in seconds (core.time) or ms depending on build
-          if exp > 1e7 and now < 1e7 then
-            rem = (exp / 1000) - now
-          else
-            rem = exp - now
-          end
-          if rem < 0 then rem = 0 end
-        elseif a.duration and a.duration == 0 then
-          rem = 999
-        end
-        local dur = a.duration or 0
-        if dur > 1000 then dur = dur / 1000 end
+        local rem, dur = normalize_aura_times(a.expire_time or 0, a.duration or 0, now, game_time_ms)
         local entry = {
           id = id,
           name = a.buff_name or "",
@@ -78,11 +90,31 @@ function M.new(adapter)
     _last_cast_at = 0,
     _last_cast_spell_id = 0,
     _empowered_dots = {}, -- [guid_or_key] = { [spell_id] = { pmultiplier, applied_at } }
+    _last_dot_prune_at = 0,
     _spell_learned_cache = {},
     _trinkets_cache = nil,
     _trinkets_cached_at = -1,
     snapshot = nil,
   }
+
+  local EMPOWERED_DOT_TTL_SEC = 45.0
+
+  function cs:_prune_empowered_dots(now)
+    for ukey, by_spell in pairs(self._empowered_dots) do
+      local any_left = false
+      for sid, entry in pairs(by_spell) do
+        if not entry or (now - (entry.applied_at or 0)) > EMPOWERED_DOT_TTL_SEC or now < (entry.applied_at or 0) then
+          by_spell[sid] = nil
+        else
+          any_left = true
+        end
+      end
+      if not any_left then
+        self._empowered_dots[ukey] = nil
+      end
+    end
+    self._last_dot_prune_at = now
+  end
 
   function cs:invalidate_talent_cache()
     self._spell_learned_cache = {}
@@ -147,11 +179,21 @@ function M.new(adapter)
     end
   end
 
-  function cs:get_dot_pmultiplier(target, spell_id)
+  function cs:get_dot_pmultiplier(target, spell_id, current_remains)
     if not target then return 1.0 end
-    local rec = self._empowered_dots[tostring(target)]
+    local key = tostring(target)
+    local rec = self._empowered_dots[key]
     local entry = rec and rec[spell_id]
-    return entry and entry.pmultiplier or 1.0
+    if not entry then return 1.0 end
+    local now = self._adapter:now()
+    if (current_remains ~= nil and current_remains <= 0)
+        or (now - (entry.applied_at or 0)) > EMPOWERED_DOT_TTL_SEC
+        or now < (entry.applied_at or 0) then
+      rec[spell_id] = nil
+      if next(rec) == nil then self._empowered_dots[key] = nil end
+      return 1.0
+    end
+    return entry.pmultiplier or 1.0
   end
 
   function cs:aura_info(aura_map, id_or_list)
@@ -208,6 +250,10 @@ function M.new(adapter)
 
   function cs:capture(cfg)
     local now = self._adapter:now()
+    local game_time_ms = self._adapter:game_time_ms()
+    if (now - (self._last_dot_prune_at or 0)) >= 10.0 or now < (self._last_dot_prune_at or 0) then
+      self:_prune_empowered_dots(now)
+    end
     local me = self._adapter:get_local_player()
     if not me then
       self.snapshot = nil
@@ -245,8 +291,8 @@ function M.new(adapter)
 
     local ping_ms = self._adapter:get_ping_ms()
     local gcd = self._adapter:get_global_cooldown(me)
-    local buffs = index_auras(me, now, "buff")
-    local debuffs = index_auras(me, now, "debuff")
+    local buffs = index_auras(me, now, game_time_ms, "buff")
+    local debuffs = index_auras(me, now, game_time_ms, "debuff")
 
     -- Stealth mask: Stealth (1784 / 115191), Vanish (11327 / 1856), Subterfuge (115192), Shadow Dance (185422)
     local stealthed = (buffs[1784] ~= nil) or (buffs[115191] ~= nil)
@@ -263,7 +309,7 @@ function M.new(adapter)
     end
 
     -- Refresh equipped trinket item IDs every 5 seconds
-    if not self._trinkets_cache or (now - self._trinkets_cached_at) > 5.0 then
+    if not self._trinkets_cache or (now - self._trinkets_cached_at) > 5.0 or now < self._trinkets_cached_at then
       local t1, t2 = nil, nil
       pcall(function()
         if me.get_item_at_inventory_slot then
@@ -278,16 +324,16 @@ function M.new(adapter)
     end
 
     local dismount_grace = (cfg and cfg.runtime and cfg.runtime.dismountGraceSec) or 0.8
-    local dismount_elapsed = now - (self._last_mount_at or 0)
+    local dismount_elapsed = math.max(0, now - (self._last_mount_at or 0))
 
     local snap = {
       now = now,
-      game_time_ms = self._adapter:game_time_ms(),
+      game_time_ms = game_time_ms,
       ping_ms = ping_ms,
       ping_sec = ping_ms / 1000,
       gcd = gcd,
       in_combat = in_combat,
-      combat_time_sec = self._combat_start_at and (now - self._combat_start_at) or 0,
+      combat_time_sec = self._combat_start_at and math.max(0, now - self._combat_start_at) or 0,
       instance = self._adapter:get_instance_context(),
       player = {
         unit = me,
@@ -323,7 +369,7 @@ function M.new(adapter)
         target = safe(function() return me:get_target() end, nil),
       },
       aura_cache_fn = function(unit, kind)
-        return index_auras(unit, now, kind)
+        return index_auras(unit, now, game_time_ms, kind)
       end,
     }
 

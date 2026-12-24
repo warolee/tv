@@ -63,23 +63,12 @@ function M.new(adapter, cfg)
   end
 
   function store:decode(text)
-    if type(text) ~= "string" or text == "" or text:sub(1, 1) == "\27" then
-      return nil, "empty or binary"
+    if type(text) ~= "string" or text == "" then
+      return nil, "empty"
     end
-    local chunk, err
-    if type(setfenv) == "function" then
-      local l = loadstring or load
-      chunk, err = l(text, "user_settings")
-      if chunk then setfenv(chunk, {}) end
-    else
-      chunk, err = load(text, "user_settings", "t", {})
-    end
-    if not chunk then
-      return nil, "parse: " .. tostring(err)
-    end
-    local ok, data = pcall(chunk)
-    if not ok or type(data) ~= "table" then
-      return nil, "eval failed"
+    local data, err = Util.parse_lua_data(text)
+    if not data or type(data) ~= "table" then
+      return nil, "parse: " .. tostring(err or "expected table")
     end
     if not migrate(data) then
       return nil, "migration rejected"
@@ -98,7 +87,12 @@ function M.new(adapter, cfg)
       self._adapter:log_warning("[SylvanasDPSSuite] Persistence load ignored: " .. tostring(err))
       return false, err
     end
-    Util.deep_merge(self._cfg, data)
+    local ok, verr = Config.validate_and_merge(self._cfg, data)
+    if not ok then
+      self._last_error = verr
+      self._adapter:log_warning("[SylvanasDPSSuite] Persistence schema rejected: " .. tostring(verr))
+      return false, verr
+    end
     self._cfg.version = CURRENT_VERSION
     return true
   end

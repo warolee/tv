@@ -5,9 +5,13 @@
 
 local M = {}
 
-local KICK_ID        = 1766
-local KIDNEY_SHOT_ID = 408
-local CHEAP_SHOT_ID  = 1833
+local DEFAULT_KIT = {
+  kick_id = 1766,
+  kick_name = "Kick",
+  kick_range = 6.5,
+  cheap_shot_id = 1833,
+  kidney_shot_id = 408,
+}
 
 --- High-priority dungeon/raid interrupt spell IDs (extensible).
 M.PRIORITY_CASTS = {
@@ -17,15 +21,18 @@ M.PRIORITY_CASTS = {
 function M.new(adapter)
   local ie = {}
 
-  function ie:evaluate(snap, targets, cfg, combat_state)
+  function ie:evaluate(snap, targets, cfg, combat_state, kit)
     local ic = cfg.interrupts or {}
     if ic.enabled == false then
       return nil, nil
     end
+    local k = kit or DEFAULT_KIT
+    local kick_id = k.kick_id
+    local kick_range = k.kick_range or 6.5
     local now = snap.now
     local max_range = ic.maxRange or 10
     local min_pct = ic.kickDelayPct or 35
-    local kick_ready = combat_state:is_learned(KICK_ID) and adapter:get_spell_cooldown(KICK_ID) <= 0.1
+    local kick_ready = kick_id and combat_state:is_learned(kick_id) and adapter:get_spell_cooldown(kick_id) <= 0.1
 
     local best_target = nil
     local best_score  = -1
@@ -61,11 +68,11 @@ function M.new(adapter)
       message = string.format("Player channeling conflicts with interrupting %s", best_target.name),
     } or nil
 
-    if kick_ready and best_target.melee_dist <= 6.5 then
+    if kick_ready and best_target.melee_dist <= kick_range then
       return {
         action_id = "kick",
-        spell_id = KICK_ID,
-        spell_name = "Kick",
+        spell_id = kick_id,
+        spell_name = k.kick_name or "Interrupt",
         category = "interrupt",
         target = best_target.unit,
         target_name = best_target.name,
@@ -76,11 +83,11 @@ function M.new(adapter)
       }, conflict
     end
 
-    if ic.useStunBackup and best_target.melee_dist <= 6.5 and not best_target.is_boss then
-      if snap.player.stealthed and combat_state:is_learned(CHEAP_SHOT_ID) and snap.player.energy >= 40 then
+    if ic.useStunBackup and best_target.melee_dist <= kick_range and not best_target.is_boss then
+      if k.cheap_shot_id and snap.player.stealthed and combat_state:is_learned(k.cheap_shot_id) and snap.player.energy >= 40 then
         return {
           action_id = "cheap_shot_stop",
-          spell_id = CHEAP_SHOT_ID,
+          spell_id = k.cheap_shot_id,
           spell_name = "Cheap Shot",
           category = "interrupt",
           target = best_target.unit,
@@ -90,10 +97,10 @@ function M.new(adapter)
           confidence = 0.85,
           off_gcd = false,
         }, conflict
-      elseif snap.player.cp >= 1 and combat_state:is_learned(KIDNEY_SHOT_ID) and adapter:get_spell_cooldown(KIDNEY_SHOT_ID) <= 0.1 then
+      elseif k.kidney_shot_id and snap.player.cp >= 1 and combat_state:is_learned(k.kidney_shot_id) and adapter:get_spell_cooldown(k.kidney_shot_id) <= 0.1 then
         return {
           action_id = "kidney_shot_stop",
-          spell_id = KIDNEY_SHOT_ID,
+          spell_id = k.kidney_shot_id,
           spell_name = "Kidney Shot",
           category = "interrupt",
           target = best_target.unit,

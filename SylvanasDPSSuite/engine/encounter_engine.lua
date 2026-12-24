@@ -24,7 +24,14 @@ function M.new(adapter)
     local low = string.lower(tostring(text or ""))
     for i = 1, #Profiles.KEYWORDS do
       local kw = Profiles.KEYWORDS[i]
-      if low:match(kw.pattern) then
+      local words = kw.keywords
+      if type(words) == "table" then
+        for j = 1, #words do
+          if low:find(words[j], 1, true) then
+            return kw.category, kw.severity, text, 3.0, nil
+          end
+        end
+      elseif type(kw.pattern) == "string" and low:match(kw.pattern) then
         return kw.category, kw.severity, text, 3.0, nil
       end
     end
@@ -42,7 +49,7 @@ function M.new(adapter)
         self:cancel_timer(key)
       end,
       function(source, spell_id, text)
-        -- Immediate announcement with no bar duration -> 2s urgent window
+        -- Immediate announcement with no bar duration -> 1.5s urgent window
         self:ingest_timer(source, "msg_" .. tostring(spell_id or text), spell_id, 1.5, text)
       end
     )
@@ -60,6 +67,7 @@ function M.new(adapter)
       source = source or "profile",
       spell_id = spell_id,
       name = label or tostring(spell_id or id),
+      raw_text = tostring(text or label or ""),
       category = cat,
       severity = sev or "medium",
       starts_at = now,
@@ -70,9 +78,18 @@ function M.new(adapter)
     return true
   end
 
-  function ee:cancel_timer(key)
-    if key ~= nil then
-      self._timers[tostring(key)] = nil
+  function ee:cancel_timer(key_or_text)
+    if key_or_text == nil then return end
+    local needle = tostring(key_or_text)
+    if self._timers[needle] ~= nil then
+      self._timers[needle] = nil
+      return
+    end
+    -- BigWigs_StopBar passes the rendered bar text rather than the original bar key.
+    for id, t in pairs(self._timers) do
+      if t.raw_text == needle or t.name == needle then
+        self._timers[id] = nil
+      end
     end
   end
 
@@ -209,7 +226,7 @@ function M.new(adapter)
         type = "HOLD_MAJOR_CD",
         priority = 90,
         reason_code = "ENC_FORCED_MOVEMENT_SOON",
-        message = "Forced movement mechanic imminent: delay Deathmark/Kingsbane burst window",
+        message = "Forced movement mechanic imminent: delay major offensive burst window",
       }
     end
     if flags.vulnerability_soon and not flags.vulnerability_active then
@@ -233,7 +250,7 @@ function M.new(adapter)
         type = "POOL_FOR_ADDS",
         priority = 75,
         reason_code = "ENC_ADD_SPAWN_SOON",
-        message = "Priority adds spawning soon: pool Energy/Combo Points for bleed spread",
+        message = "Priority adds spawning soon: pool resources for AoE burst/spread",
       }
     end
     if flags.raid_damage_soon then
@@ -241,7 +258,7 @@ function M.new(adapter)
         type = "DEFENSIVE_PREP",
         priority = 80,
         reason_code = "ENC_RAID_DAMAGE_SOON",
-        message = "Incoming raid-wide damage: recommend Feint / Cloak mitigation",
+        message = "Incoming raid-wide damage: prepare defensive mitigation",
       }
     end
     if flags.interrupt_conflict_soon and enc_cfg.warnChannelInterruptConflict ~= false then

@@ -8,7 +8,7 @@ local Util = require("core/util")
 local M = {}
 
 M.SUITE_NAME    = "SylvanasDPSSuite"
-M.SUITE_VERSION = "1.0.0"
+M.SUITE_VERSION = "1.0.1"
 M.BUILD_TAG     = "midnight-12.1.7"
 
 function M.default_config()
@@ -265,35 +265,68 @@ function M.apply_profile(cfg, profile_id)
   return true
 end
 
+local function validate_node(schema, incoming, path)
+  if type(incoming) ~= "table" then
+    return false, path .. " must be a table"
+  end
+  for k, v in pairs(incoming) do
+    local expected = schema[k]
+    if expected ~= nil then
+      local et, vt = type(expected), type(v)
+      if et ~= vt then
+        return false, string.format("%s.%s expected %s, got %s", path, tostring(k), et, vt)
+      end
+      if et == "number" and (v ~= v or v == math.huge or v == -math.huge) then
+        return false, string.format("%s.%s must be finite", path, tostring(k))
+      end
+      if et == "table" and not Util.is_array(expected) then
+        local ok, err = validate_node(expected, v, path .. "." .. tostring(k))
+        if not ok then return false, err end
+      elseif et == "table" and Util.is_array(expected) then
+        if #v == 0 then
+          return false, string.format("%s.%s must be a non-empty array", path, tostring(k))
+        end
+        for i = 1, #v do
+          if type(v[i]) ~= type(expected[1]) then
+            return false, string.format("%s.%s[%d] expected %s", path, tostring(k), i, type(expected[1]))
+          end
+        end
+      end
+    end
+  end
+  return true
+end
+
+function M.validate_and_merge(cfg, data)
+  if type(cfg) ~= "table" or type(data) ~= "table" then
+    return false, "invalid config payload"
+  end
+  local schema = M.default_config()
+  local ok, err = validate_node(schema, data, "config")
+  if not ok then
+    return false, err
+  end
+  Util.deep_merge(cfg, data)
+  return true
+end
+
 function M.export_profile(cfg)
   local payload = Util.deep_copy(cfg)
   return Util.serialize_lua(payload)
 end
 
 function M.import_profile(cfg, text)
-  if type(text) ~= "string" or text == "" or text:sub(1, 1) == "\27" then
-    return false, "empty or binary profile string"
+  if type(text) ~= "string" or text == "" then
+    return false, "empty profile string"
   end
-  local body = text
-  if not body:match("^%s*return%s+") then
-    body = "return " .. body
+  local tbl, err = Util.parse_lua_data(text)
+  if not tbl or type(tbl) ~= "table" then
+    return false, "parse error: " .. tostring(err or "invalid profile payload")
   end
-  local chunk, err
-  if type(setfenv) == "function" then
-    local l = loadstring or load
-    chunk, err = l(body, "imported_profile")
-    if chunk then setfenv(chunk, {}) end
-  else
-    chunk, err = load(body, "imported_profile", "t", {})
+  local ok, verr = M.validate_and_merge(cfg, tbl)
+  if not ok then
+    return false, "validation error: " .. tostring(verr)
   end
-  if not chunk then
-    return false, "parse error: " .. tostring(err)
-  end
-  local ok, tbl = pcall(chunk)
-  if not ok or type(tbl) ~= "table" then
-    return false, "invalid profile payload"
-  end
-  Util.deep_merge(cfg, tbl)
   cfg.activeProfile = "custom"
   return true
 end

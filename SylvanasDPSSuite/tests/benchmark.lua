@@ -35,8 +35,8 @@ local function bench_scenario(label, n_enemies, ticks)
     learned = MockAdapter.default_assa_learned(),
   })
   local rt = RuntimeManager.new(adapter)
-  -- Warmup
-  for _ = 1, 50 do rt:tick() end
+  -- Warmup past ring-buffer capacity (600 snapshots) to measure true steady-state retention
+  for _ = 1, 650 do rt:tick() end
 
   collectgarbage("collect")
   local mem_before_kb = collectgarbage("count")
@@ -45,17 +45,21 @@ local function bench_scenario(label, n_enemies, ticks)
     rt:tick()
   end
   local elapsed_s = os.clock() - t0
-  local mem_after_kb = collectgarbage("count")
+  local mem_after_raw_kb = collectgarbage("count")
+  collectgarbage("collect")
+  local mem_after_gc_kb = collectgarbage("count")
 
   local avg_us = (elapsed_s * 1e6) / ticks
-  local mem_delta_kb = mem_after_kb - mem_before_kb
+  local mem_raw_delta_kb = mem_after_raw_kb - mem_before_kb
+  local mem_retained_delta_kb = mem_after_gc_kb - mem_before_kb
   return {
     label = label,
     ticks = ticks,
     total_ms = elapsed_s * 1000,
     avg_us = avg_us,
-    mem_delta_kb = mem_delta_kb,
-    mem_per_tick_bytes = (mem_delta_kb * 1024) / ticks,
+    mem_delta_kb = mem_raw_delta_kb,
+    mem_retained_kb = mem_retained_delta_kb,
+    mem_per_tick_bytes = (mem_raw_delta_kb * 1024) / ticks,
   }
 end
 
@@ -64,8 +68,8 @@ function M.run()
   local aoe = bench_scenario("Sustained AoE (8 enemies)", 8, 10000)
   io.write("\n[Performance Benchmarks]\n")
   for _, r in ipairs({ st, aoe }) do
-    io.write(string.format("  %-26s | %d ticks in %.2f ms | avg %.2f us/tick | net mem delta %.2f KB\n",
-      r.label, r.ticks, r.total_ms, r.avg_us, r.mem_delta_kb))
+    io.write(string.format("  %-26s | %d ticks in %.2f ms | avg %.2f us/tick | raw heap delta %.2f KB | post-GC retained %.2f KB\n",
+      r.label, r.ticks, r.total_ms, r.avg_us, r.mem_delta_kb, r.mem_retained_kb))
   end
   return { st = st, aoe = aoe }
 end

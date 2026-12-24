@@ -130,15 +130,27 @@ function M.create_live()
     return self._enums and self._enums.class_spec_id or nil
   end
 
+  local function resolve_ace_event(core_tbl)
+    local libstub = g_get(core_tbl, "LibStub")
+    if type(libstub) == "function" then
+      local ok, ace = pcall(libstub, "AceEvent-3.0", true)
+      if ok and type(ace) == "table" then return ace end
+    elseif type(libstub) == "table" then
+      local ok, ace = pcall(function()
+        if type(libstub.GetLibrary) == "function" then
+          return libstub:GetLibrary("AceEvent-3.0", true)
+        end
+        return libstub("AceEvent-3.0", true)
+      end)
+      if ok and type(ace) == "table" then return ace end
+    end
+    return nil
+  end
+
   function adapter:capabilities()
     local core_tbl = self._core
     local dbm = g_get(core_tbl, "DBM")
-    local libstub = g_get(core_tbl, "LibStub")
-    local bw = false
-    if type(libstub) == "function" then
-      local ok, ace = pcall(libstub, "AceEvent-3.0", true)
-      bw = ok and type(ace) == "table"
-    end
+    local bw = resolve_ace_event(core_tbl) ~= nil
     bw = bw or type(g_get(core_tbl, "BigWigsLoader")) == "table" or type(g_get(core_tbl, "BigWigs")) == "table"
     return {
       core = type(core_tbl) == "table",
@@ -176,7 +188,8 @@ function M.create_live()
   function adapter:game_time_ms()
     local ok, gt = pcall(function()
       if self._izi and self._izi.now_game_time_ms then return self._izi.now_game_time_ms() end
-      if self._core and self._core.game_time then return self._core.game_time() * 1000 end
+      -- Per Sylvanas legacy/_api/core.lua, core.game_time() already returns milliseconds.
+      if self._core and self._core.game_time then return self._core.game_time() end
       return nil
     end)
     if ok and type(gt) == "number" then return gt end
@@ -360,7 +373,8 @@ function M.create_live()
         local c2 = (self._core.spell_book.get_spell_charge_max and self._core.spell_book.get_spell_charge_max(spell_id)) or 1
         return c1, c2
       end
-      return 1, 1
+      local ready = self:get_spell_cooldown(spell_id) <= 0.1
+      return ready and 1 or 0, 1
     end)
     if ok then return cur or 0, maxc or 1 end
     return 0, 1
@@ -594,19 +608,20 @@ function M.create_live()
   end
 
   function adapter:write_data_file(rel_path, content, folder_rel)
-    local ok = pcall(function()
-      if not self._core then return end
+    if not (self._core and self._core.write_data_file) then
+      return false
+    end
+    local ok, wrote = pcall(function()
       if folder_rel and self._core.create_data_folder then
         self._core.create_data_folder(folder_rel)
       end
       if self._core.create_data_file then
         self._core.create_data_file(rel_path)
       end
-      if self._core.write_data_file then
-        self._core.write_data_file(rel_path, content)
-      end
+      local res = self._core.write_data_file(rel_path, content)
+      return res ~= false
     end)
-    return ok
+    return ok and wrote == true
   end
 
   function adapter:register_addon_bridges(on_timer_start, on_timer_stop, on_message)
@@ -625,23 +640,21 @@ function M.create_live()
         end)
       end)
     end
-    local libstub = g_get(self._core, "LibStub")
-    if type(libstub) == "function" then
-      local ok_ace, ace = pcall(libstub, "AceEvent-3.0", true)
-      if ok_ace and type(ace) == "table" and type(ace.RegisterMessage) == "function" then
-        local listener = {}
-        bw_ok = pcall(function()
-          ace.RegisterMessage(listener, "BigWigs_StartBar", function(_ev, _mod, key, text, time_sec)
-            if on_timer_start then on_timer_start("BigWigs", tostring(key), tonumber(key), tonumber(time_sec), tostring(text or "")) end
-          end)
-          ace.RegisterMessage(listener, "BigWigs_StopBar", function(_ev, _mod, text)
-            if on_timer_stop then on_timer_stop("BigWigs", tostring(text)) end
-          end)
-          ace.RegisterMessage(listener, "BigWigs_Message", function(_ev, _mod, key, text)
-            if on_message then on_message("BigWigs", tonumber(key), tostring(text or "")) end
-          end)
+    local ace = resolve_ace_event(self._core)
+    if ace and type(ace.RegisterMessage) == "function" then
+      self._bw_listener = self._bw_listener or {}
+      local listener = self._bw_listener
+      bw_ok = pcall(function()
+        ace.RegisterMessage(listener, "BigWigs_StartBar", function(_ev, _mod, key, text, time_sec)
+          if on_timer_start then on_timer_start("BigWigs", tostring(key), tonumber(key), tonumber(time_sec), tostring(text or "")) end
         end)
-      end
+        ace.RegisterMessage(listener, "BigWigs_StopBar", function(_ev, _mod, text)
+          if on_timer_stop then on_timer_stop("BigWigs", tostring(text)) end
+        end)
+        ace.RegisterMessage(listener, "BigWigs_Message", function(_ev, _mod, key, text)
+          if on_message then on_message("BigWigs", tonumber(key), tostring(text or "")) end
+        end)
+      end)
     end
     return { dbm = dbm_ok, bigwigs = bw_ok }
   end

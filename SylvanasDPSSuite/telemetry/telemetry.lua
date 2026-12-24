@@ -1,9 +1,9 @@
 --[[ SylvanasDPSSuite — telemetry/telemetry.lua
      Structured Telemetry & Combat Analysis:
        - Bounded ring buffers for snapshots, recommendations, player casts, errors
-       - Tracks buff/debuff uptimes, resource overcapping, missed opportunities,
+       - Tracks spec-provided aura uptimes, resource overcapping, missed opportunities,
          encounter overrides, and microsecond evaluation latency (avg/p95/max)
-       - Exports JSON, CSV, and self-contained HTML combat audit reports. ]]
+       - Exports RFC 8259 JSON, RFC 4180 CSV, and self-contained HTML combat audit reports. ]]
 
 local Util = require("core/util")
 
@@ -15,6 +15,7 @@ local function html_escape(s)
     :gsub("<", "&lt;")
     :gsub(">", "&gt;")
     :gsub('"', "&quot;")
+    :gsub("'", "&#39;")
 end
 
 function M.new(cfg)
@@ -29,6 +30,7 @@ function M.new(cfg)
     _metrics = {
       ticks = 0,
       in_combat_ticks = 0,
+      aura_up_ticks = {},
       envenom_up_ticks = 0,
       garrote_up_ticks = 0,
       rupture_up_ticks = 0,
@@ -52,6 +54,7 @@ function M.new(cfg)
     self._metrics = {
       ticks = 0,
       in_combat_ticks = 0,
+      aura_up_ticks = {},
       envenom_up_ticks = 0,
       garrote_up_ticks = 0,
       rupture_up_ticks = 0,
@@ -74,14 +77,17 @@ function M.new(cfg)
     })
   end
 
-  function tm:record_player_cast(spell_id, spell_name, now)
+  function tm:record_player_cast(spell_id, spell_name, now, in_combat)
     local m = self._metrics
-    local matched = (m.last_rec_spell == spell_id) and ((now - m.last_rec_at) <= 2.0)
-    if m.last_rec_spell > 0 and not matched and (now - m.last_rec_at) <= 1.5 then
+    now = now or 0
+    local dt = now - (m.last_rec_at or 0)
+    local valid_window = (m.last_rec_at or 0) > 0 and dt >= 0
+    local matched = valid_window and (m.last_rec_spell == spell_id) and (dt <= 2.0)
+    if in_combat ~= false and valid_window and m.last_rec_spell > 0 and not matched and dt <= 1.5 then
       m.missed_opportunities = m.missed_opportunities + 1
     end
     self._casts:push({
-      t = now or 0,
+      t = now,
       spell_id = spell_id or 0,
       spell_name = spell_name or tostring(spell_id or 0),
       matched_recommendation = matched,
@@ -111,15 +117,32 @@ function M.new(cfg)
       m.last_energy = p.energy
       m.last_cp = p.cp
 
-      if ctx and ctx.combat_state then
+      if ctx and ctx.combat_state and ctx.telemetry_auras then
         local cs = ctx.combat_state
-        if cs:has_buff(snap, 32645) then m.envenom_up_ticks = m.envenom_up_ticks + 1 end
-        local primary = ctx.targets and ctx.targets.primary
-        if primary then
-          if cs:has_debuff(primary.debuffs, 703) then m.garrote_up_ticks = m.garrote_up_ticks + 1 end
-          if cs:has_debuff(primary.debuffs, 1943) then m.rupture_up_ticks = m.rupture_up_ticks + 1 end
+        local ta = ctx.telemetry_auras
+        if type(ta.player_buffs) == "table" then
+          for name, ids in pairs(ta.player_buffs) do
+            if cs:has_buff(snap, ids) then
+              m.aura_up_ticks[name] = (m.aura_up_ticks[name] or 0) + 1
+            end
+          end
         end
+        local primary = ctx.targets and ctx.targets.primary
+        if primary and type(ta.target_debuffs) == "table" then
+          for name, ids in pairs(ta.target_debuffs) do
+            if cs:has_debuff(primary.debuffs, ids) then
+              m.aura_up_ticks[name] = (m.aura_up_ticks[name] or 0) + 1
+            end
+          end
+        end
+        m.envenom_up_ticks = m.aura_up_ticks.envenom or 0
+        m.garrote_up_ticks = m.aura_up_ticks.garrote or 0
+        m.rupture_up_ticks = m.aura_up_ticks.rupture or 0
       end
+    elseif snap and not snap.in_combat then
+      -- Reset inter-pull resource state so a new pull never inherits stale overcap ticks
+      m.last_energy = nil
+      m.last_cp = nil
     end
 
     if rec and rec.encounter_overrides and #rec.encounter_overrides > 0 then
@@ -145,7 +168,8 @@ function M.new(cfg)
       })
 
       local prev = self._decisions:latest()
-      if not prev or prev.action_id ~= rec.action_id or prev.reason_code ~= rec.reason_code or (snap.now - prev.t) >= 1.0 then
+      if not prev or prev.action_id ~= rec.action_id or prev.reason_code ~= rec.reason_code
+          or (snap.now - prev.t) >= 1.0 or snap.now < prev.t then
         self._decisions:push({
           t = Util.round(snap.now, 3),
           action_id = rec.action_id,
@@ -172,9 +196,15 @@ function M.new(cfg)
     local max_us = (#lats > 0) and lats[#lats] or 0
     local cticks = math.max(1, m.in_combat_ticks)
 
+    local aura_uptimes = {}
+    for k, v in pairs(m.aura_up_ticks) do
+      aura_uptimes[k] = Util.round((v / cticks) * 100, 1)
+    end
+
     return {
       ticks = m.ticks,
       in_combat_ticks = m.in_combat_ticks,
+      aura_uptimes_pct = aura_uptimes,
       envenom_uptime_pct = Util.round((m.envenom_up_ticks / cticks) * 100, 1),
       garrote_uptime_pct = Util.round((m.garrote_up_ticks / cticks) * 100, 1),
       rupture_uptime_pct = Util.round((m.rupture_up_ticks / cticks) * 100, 1),
@@ -206,12 +236,12 @@ function M.new(cfg)
   function tm:export_json()
     return Util.encode_json({
       suite = "SylvanasDPSSuite",
-      version = "1.0.0",
+      version = "1.0.1",
       summary = self:summary(),
-      decisions = self._decisions:to_array(),
-      casts = self._casts:to_array(),
-      snapshots = self._snapshots:to_array(),
-      errors = self._errors:to_array(),
+      decisions = Util.json_array(self._decisions:to_array()),
+      casts = Util.json_array(self._casts:to_array()),
+      snapshots = Util.json_array(self._snapshots:to_array()),
+      errors = Util.json_array(self._errors:to_array()),
     })
   end
 
@@ -220,18 +250,17 @@ function M.new(cfg)
     local snaps = self._snapshots:to_array()
     for i = 1, #snaps do
       local s = snaps[i]
-      lines[#lines + 1] = string.format(
-        "%.3f,%s,%d,%d,%.1f,%s,%d,%s,%.1f",
-        s.t or 0,
+      lines[#lines + 1] = table.concat({
+        string.format("%.3f", s.t or 0),
         tostring(s.in_combat == true),
-        s.energy or 0,
-        s.cp or 0,
-        s.hp_pct or 0,
-        tostring(s.action or ""),
-        s.spell_id or 0,
-        tostring(s.reason_code or ""),
-        s.eval_us or 0
-      )
+        tostring(s.energy or 0),
+        tostring(s.cp or 0),
+        string.format("%.1f", s.hp_pct or 0),
+        Util.csv_escape(s.action or ""),
+        tostring(s.spell_id or 0),
+        Util.csv_escape(s.reason_code or ""),
+        string.format("%.1f", s.eval_us or 0),
+      }, ",")
     end
     return table.concat(lines, "\n") .. "\n"
   end
@@ -239,6 +268,7 @@ function M.new(cfg)
   function tm:export_html()
     local s = self:summary()
     local decs = self._decisions:to_array()
+    local errs = self._errors:to_array()
     local rows = {}
     for i = 1, #decs do
       local d = decs[i]
@@ -252,6 +282,14 @@ function M.new(cfg)
         html_escape(d.reason)
       )
     end
+    local err_rows = {}
+    for i = 1, #errs do
+      local e = errs[i]
+      err_rows[#err_rows + 1] = string.format(
+        "<tr><td>%.2f</td><td>%s</td><td>%s</td></tr>",
+        e.t or 0, html_escape(e.label), html_escape(e.error)
+      )
+    end
     return string.format([[<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>SylvanasDPSSuite Combat Audit Report</title>
@@ -261,12 +299,12 @@ h1{color:#e05252;margin-bottom:4px}
 .grid{display:grid;grid-template-columns:repeat(4,minmax(140px,1fr));gap:12px;margin:16px 0}
 .card{background:#1a1d24;border:1px solid #2c313d;border-radius:8px;padding:12px}
 .k{font-size:12px;color:#9aa3b2}.v{font-size:20px;font-weight:700;margin-top:4px}
-table{width:100%%;border-collapse:collapse;background:#1a1d24;border:1px solid #2c313d}
+table{width:100%%;border-collapse:collapse;background:#1a1d24;border:1px solid #2c313d;margin-bottom:20px}
 th,td{padding:8px 10px;border-bottom:1px solid #2c313d;text-align:left;font-size:13px}
 th{background:#222630;color:#c9d1d9}
 </style></head><body>
 <h1>SylvanasDPSSuite — Combat Audit Report</h1>
-<p>Version 1.0.0 | Ticks: %d (In Combat: %d)</p>
+<p>Version 1.0.1 | Ticks: %d (In Combat: %d) | Errors: %d</p>
 <div class="grid">
   <div class="card"><div class="k">Garrote Uptime</div><div class="v">%.1f%%</div></div>
   <div class="card"><div class="k">Rupture Uptime</div><div class="v">%.1f%%</div></div>
@@ -279,13 +317,17 @@ th{background:#222630;color:#c9d1d9}
 </div>
 <h2>Decision Timeline (%d entries)</h2>
 <table><thead><tr><th>Time (s)</th><th>Recommendation</th><th>Spell ID</th><th>Category</th><th>Reason Code</th><th>Explanation</th></tr></thead>
+<tbody>%s</tbody></table>
+<h2>Recorded Errors (%d entries)</h2>
+<table><thead><tr><th>Time (s)</th><th>Component</th><th>Error</th></tr></thead>
 <tbody>%s</tbody></table></body></html>]],
-      s.ticks, s.in_combat_ticks,
+      s.ticks, s.in_combat_ticks, s.errors,
       s.garrote_uptime_pct, s.rupture_uptime_pct, s.envenom_uptime_pct,
       s.avg_eval_us, s.p95_eval_us,
       s.energy_overcap_events, s.cp_overcap_events,
       s.encounter_override_ticks, s.missed_opportunities,
-      #decs, table.concat(rows, "\n")
+      #decs, table.concat(rows, "\n"),
+      #errs, table.concat(err_rows, "\n")
     )
   end
 

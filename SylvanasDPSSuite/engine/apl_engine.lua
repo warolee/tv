@@ -1,19 +1,31 @@
 --[[ SylvanasDPSSuite — engine/apl_engine.lua
      SimulationCraft Action Priority List (APL) Parser & Evaluator.
-     Features:
-       - Parses standard SimC `actions[.list][+]=action,opt=val` syntax
-       - Compiles `if=` / `value=` expressions into an AST (`&`, `|`, `!`,
-         comparisons, arithmetic, `>?`, `<?`, parentheses)
-       - Evaluates variables, `call_action_list`, `run_action_list`
-       - Separates live-observable game state from SimC-only theoretical
-         variables (`raid_event.*`, external PI) and explicitly reports
-         every unsupported expression (never silently ignored). ]]
+     Aligned with simulationcraft/simc (midnight branch) engine/sim/expressions.cpp
+     and engine/action/variable.cpp:
+       - Operators & precedence: floor()/ceil(), unary (+ - @ !), * % %%, + -,
+         <? (max) / >? (min), comparisons (= == != < <= > >= ~= ~!= ~< ~<= ~> ~>=),
+         logical & (AND), ^ (XOR), | (OR).
+       - Strict expression validation (balanced parens, complete token consumption).
+       - Kleene 3-valued taint propagation: unsupported tokens or syntax errors
+         never produce true conditions via zero-substitution.
+       - Full variable operations: set, add, sub, mul, div, pow, mod, min, max,
+         floor, ceil, reset, setif (+ condition/value_else/default), print, report. ]]
 
 local M = {}
 
 ----------------------------------------------------------------------
 -- Tokenizer & Expression AST Parser
 ----------------------------------------------------------------------
+
+local THREE_CHAR_OPS = {
+  ["~!="] = true, ["~<="] = true, ["~>="] = true,
+}
+
+local TWO_CHAR_OPS = {
+  [">?"] = true, ["<?"] = true, ["<="] = true, [">="] = true,
+  ["!="] = true, ["=="] = true, ["%%"] = true,
+  ["~="] = true, ["~<"] = true, ["~>"] = true,
+}
 
 local function tokenize(expr)
   local tokens = {}
@@ -23,27 +35,30 @@ local function tokenize(expr)
     local ch = expr:sub(i, i)
     if ch:match("%s") then
       i = i + 1
-    elseif expr:sub(i, i + 1) == ">?" or expr:sub(i, i + 1) == "<?"
-        or expr:sub(i, i + 1) == "<=" or expr:sub(i, i + 1) == ">="
-        or expr:sub(i, i + 1) == "!=" or expr:sub(i, i + 1) == "==" then
-      tokens[#tokens + 1] = { type = "op", val = expr:sub(i, i + 1) }
+    elseif THREE_CHAR_OPS[expr:sub(i, i + 2)] then
+      tokens[#tokens + 1] = { type = "op", val = expr:sub(i, i + 2), pos = i }
+      i = i + 3
+    elseif TWO_CHAR_OPS[expr:sub(i, i + 1)] then
+      tokens[#tokens + 1] = { type = "op", val = expr:sub(i, i + 1), pos = i }
       i = i + 2
-    elseif ch == "&" or ch == "|" or ch == "!" or ch == "(" or ch == ")"
-        or ch == "+" or ch == "-" or ch == "*" or ch == "/"
+    elseif ch == "&" or ch == "|" or ch == "^" or ch == "!" or ch == "@"
+        or ch == "(" or ch == ")"
+        or ch == "+" or ch == "-" or ch == "*" or ch == "%"
         or ch == "<" or ch == ">" or ch == "=" then
-      tokens[#tokens + 1] = { type = (ch == "(" or ch == ")") and ch or "op", val = ch }
+      tokens[#tokens + 1] = { type = (ch == "(" or ch == ")") and ch or "op", val = ch, pos = i }
       i = i + 1
     elseif ch:match("%d") or (ch == "." and expr:sub(i + 1, i + 1):match("%d")) then
       local s, e = expr:find("^%d*%.?%d+", i)
-      tokens[#tokens + 1] = { type = "num", val = tonumber(expr:sub(s, e)) }
+      tokens[#tokens + 1] = { type = "num", val = tonumber(expr:sub(s, e)), pos = i }
       i = e + 1
     elseif ch:match("[%a_]") then
       local s, e = expr:find("^[%a_][%w_%.]*", i)
-      tokens[#tokens + 1] = { type = "ident", val = expr:sub(s, e) }
+      tokens[#tokens + 1] = { type = "ident", val = expr:sub(s, e), pos = i }
       i = e + 1
     else
-      -- Unknown punctuation -> record and skip
-      tokens[#tokens + 1] = { type = "unknown", val = ch }
+      -- '/' is NOT SimC division (it is action separator) and any other unknown punctuation
+      -- is preserved as an explicit unknown token so it fails validation safely.
+      tokens[#tokens + 1] = { type = "unknown", val = ch, pos = i }
       i = i + 1
     end
   end
@@ -55,35 +70,66 @@ local function parse_expr(expr)
     return { kind = "num", val = 1 }
   end
   local tokens = tokenize(expr)
+  if #tokens == 0 then
+    return { kind = "num", val = 1 }
+  end
   local pos = 1
+  local parse_errors = {}
 
   local function peek() return tokens[pos] end
   local function consume() local t = tokens[pos]; pos = pos + 1; return t end
+  local function add_err(code)
+    parse_errors[#parse_errors + 1] = code
+    return { kind = "parse_error", val = code }
+  end
 
   local parse_or
 
   local function parse_primary()
     local t = peek()
-    if not t then return { kind = "num", val = 0 } end
+    if not t then
+      return add_err("unexpected_eof")
+    end
     if t.type == "(" then
       consume()
+      if peek() and peek().type == ")" then
+        consume()
+        return add_err("empty_parens")
+      end
       local node = parse_or()
-      if peek() and peek().type == ")" then consume() end
+      if not peek() or peek().type ~= ")" then
+        return add_err("unclosed_paren")
+      end
+      consume()
       return node
     elseif t.type == "num" then
       consume()
       return { kind = "num", val = t.val }
     elseif t.type == "ident" then
       consume()
+      -- Function calls: floor(x), ceil(x)
+      if (t.val == "floor" or t.val == "ceil") and peek() and peek().type == "(" then
+        consume()
+        if peek() and peek().type == ")" then
+          consume()
+          return add_err("empty_func_arg:" .. t.val)
+        end
+        local arg = parse_or()
+        if not peek() or peek().type ~= ")" then
+          return add_err("unclosed_func_paren:" .. t.val)
+        end
+        consume()
+        return { kind = "func", fn = t.val, arg = arg }
+      end
       return { kind = "ident", val = t.val }
     end
     consume()
-    return { kind = "unsupported", val = t.val }
+    return add_err("unexpected_token:" .. tostring(t.val))
   end
 
   local function parse_unary()
     local t = peek()
-    if t and t.type == "op" and (t.val == "!" or t.val == "-") then
+    if t and t.type == "op" and (t.val == "!" or t.val == "-" or t.val == "+" or t.val == "@") then
       consume()
       return { kind = "unary", op = t.val, rhs = parse_unary() }
     end
@@ -92,7 +138,7 @@ local function parse_expr(expr)
 
   local function parse_mul()
     local left = parse_unary()
-    while peek() and peek().type == "op" and (peek().val == "*" or peek().val == "/") do
+    while peek() and peek().type == "op" and (peek().val == "*" or peek().val == "%" or peek().val == "%%") do
       local op = consume().val
       left = { kind = "bin", op = op, lhs = left, rhs = parse_unary() }
     end
@@ -122,6 +168,9 @@ local function parse_expr(expr)
     while peek() and peek().type == "op" and (
       peek().val == "<" or peek().val == "<=" or peek().val == ">" or peek().val == ">="
       or peek().val == "=" or peek().val == "==" or peek().val == "!="
+      or peek().val == "~=" or peek().val == "~!="
+      or peek().val == "~<" or peek().val == "~<="
+      or peek().val == "~>" or peek().val == "~>="
     ) do
       local op = consume().val
       left = { kind = "bin", op = op, lhs = left, rhs = parse_minmax() }
@@ -138,16 +187,33 @@ local function parse_expr(expr)
     return left
   end
 
-  parse_or = function()
+  local function parse_xor()
     local left = parse_and()
-    while peek() and peek().type == "op" and peek().val == "|" do
+    while peek() and peek().type == "op" and peek().val == "^" do
       consume()
-      left = { kind = "bin", op = "|", lhs = left, rhs = parse_and() }
+      left = { kind = "bin", op = "^", lhs = left, rhs = parse_and() }
     end
     return left
   end
 
-  return parse_or()
+  parse_or = function()
+    local left = parse_xor()
+    while peek() and peek().type == "op" and peek().val == "|" do
+      consume()
+      left = { kind = "bin", op = "|", lhs = left, rhs = parse_xor() }
+    end
+    return left
+  end
+
+  local ast = parse_or()
+  if pos <= #tokens then
+    local extra = tokens[pos]
+    return add_err("trailing_token:" .. tostring(extra.val))
+  end
+  if #parse_errors > 0 then
+    return { kind = "parse_error", val = parse_errors[1] }
+  end
+  return ast
 end
 
 ----------------------------------------------------------------------
@@ -192,14 +258,15 @@ function M.parse_apl(lines)
             local k, v = args[j]:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
             if k then opts[k] = v end
           end
-          local cond_ast = opts["if"] and parse_expr(opts["if"]) or nil
-          local val_ast  = opts["value"] and parse_expr(opts["value"]) or nil
           lists[list_name][#lists[list_name] + 1] = {
             raw = line,
             action = action_name,
             opts = opts,
-            cond_ast = cond_ast,
-            val_ast = val_ast,
+            cond_ast       = opts["if"] and parse_expr(opts["if"]) or nil,
+            val_ast        = opts["value"] and parse_expr(opts["value"]) or nil,
+            default_ast    = opts["default"] and parse_expr(opts["default"]) or nil,
+            var_cond_ast   = opts["condition"] and parse_expr(opts["condition"]) or nil,
+            val_else_ast   = opts["value_else"] and parse_expr(opts["value_else"]) or nil,
           }
         end
       end
@@ -209,7 +276,7 @@ function M.parse_apl(lines)
 end
 
 ----------------------------------------------------------------------
--- Evaluator
+-- Evaluator (Kleene 3-Valued Taint Propagation + Full SimC Ops)
 ----------------------------------------------------------------------
 
 local function to_bool(v)
@@ -224,73 +291,263 @@ local function to_num(v)
   return 0
 end
 
+local function fp_eq(l, r)
+  local scale = math.max(math.abs(l), math.abs(r), 1.0)
+  return math.abs(l - r) < 1e-6 * scale
+end
+
 function M.new_evaluator(resolver_fn)
   local ev = {
     _resolver = resolver_fn,
     _unsupported = {},
     _unsupported_set = {},
     _vars = {},
+    _var_defaults = {},
+    _var_tainted = {},
   }
 
   function ev:record_unsupported(ident, reason)
-    if not self._unsupported_set[ident] then
-      self._unsupported_set[ident] = true
-      self._unsupported[#self._unsupported + 1] = { expr = ident, reason = reason or "unmapped_simc_token" }
+    local key = tostring(ident)
+    if not self._unsupported_set[key] then
+      self._unsupported_set[key] = true
+      self._unsupported[#self._unsupported + 1] = { expr = key, reason = reason or "unmapped_simc_token" }
     end
   end
 
+  --- Returns (numeric_value, is_tainted).
   function ev:eval_ast(node, ctx)
-    if not node then return 1 end
+    if not node then return 1, false end
+
     if node.kind == "num" then
-      return node.val
+      return node.val, false
+
+    elseif node.kind == "parse_error" then
+      self:record_unsupported(tostring(node.val), "parse_error")
+      return 0, true
+
     elseif node.kind == "unsupported" then
       self:record_unsupported(tostring(node.val), "syntax_token")
-      return 0
+      return 0, true
+
     elseif node.kind == "ident" then
       local var_name = node.val:match("^variable%.([%w_]+)$")
       if var_name then
-        if self._vars[var_name] ~= nil then
-          return self._vars[var_name]
+        if self._var_tainted[var_name] then
+          return 0, true
         end
-        return 0
+        if self._vars[var_name] ~= nil then
+          return self._vars[var_name], false
+        end
+        if self._var_defaults[var_name] ~= nil then
+          return self._var_defaults[var_name], false
+        end
+        return 0, false
       end
       local val, supported, reason = self._resolver(node.val, ctx)
       if supported == false then
         self:record_unsupported(node.val, reason)
+        return 0, true
       end
-      return val or 0
+      return to_num(val), false
+
+    elseif node.kind == "func" then
+      local v, t = self:eval_ast(node.arg, ctx)
+      if t then return 0, true end
+      if node.fn == "floor" then return math.floor(to_num(v)), false end
+      if node.fn == "ceil" then return math.ceil(to_num(v)), false end
+      self:record_unsupported("func:" .. tostring(node.fn), "unsupported_function")
+      return 0, true
+
     elseif node.kind == "unary" then
-      local r = self:eval_ast(node.rhs, ctx)
-      if node.op == "!" then return to_bool(r) and 0 or 1 end
-      if node.op == "-" then return -to_num(r) end
-      return r
+      local r, rt = self:eval_ast(node.rhs, ctx)
+      if rt then return 0, true end
+      if node.op == "!" then return to_bool(r) and 0 or 1, false end
+      if node.op == "-" then return -to_num(r), false end
+      if node.op == "+" then return to_num(r), false end
+      if node.op == "@" then return math.abs(to_num(r)), false end
+      return r, false
+
     elseif node.kind == "bin" then
       if node.op == "&" then
-        local l = self:eval_ast(node.lhs, ctx)
-        if not to_bool(l) then return 0 end
-        return to_bool(self:eval_ast(node.rhs, ctx)) and 1 or 0
+        local lv, lt = self:eval_ast(node.lhs, ctx)
+        if not lt and not to_bool(lv) then
+          return 0, false -- Known-false AND short-circuits cleanly
+        end
+        local rv, rt = self:eval_ast(node.rhs, ctx)
+        if not rt and not to_bool(rv) then
+          return 0, false
+        end
+        if lt or rt then
+          return 0, true
+        end
+        return 1, false
+
       elseif node.op == "|" then
-        local l = self:eval_ast(node.lhs, ctx)
-        if to_bool(l) then return 1 end
-        return to_bool(self:eval_ast(node.rhs, ctx)) and 1 or 0
+        local lv, lt = self:eval_ast(node.lhs, ctx)
+        if not lt and to_bool(lv) then
+          return 1, false -- Known-true OR short-circuits cleanly
+        end
+        local rv, rt = self:eval_ast(node.rhs, ctx)
+        if not rt and to_bool(rv) then
+          return 1, false
+        end
+        if lt or rt then
+          return 0, true
+        end
+        return 0, false
+
+      elseif node.op == "^" then
+        local lv, lt = self:eval_ast(node.lhs, ctx)
+        local rv, rt = self:eval_ast(node.rhs, ctx)
+        if lt or rt then return 0, true end
+        return (to_bool(lv) ~= to_bool(rv)) and 1 or 0, false
       end
-      local l = to_num(self:eval_ast(node.lhs, ctx))
-      local r = to_num(self:eval_ast(node.rhs, ctx))
-      if node.op == "+" then return l + r
-      elseif node.op == "-" then return l - r
-      elseif node.op == "*" then return l * r
-      elseif node.op == "/" then return (r ~= 0) and (l / r) or 0
-      elseif node.op == ">?" then return math.max(l, r)
-      elseif node.op == "<?" then return math.min(l, r)
-      elseif node.op == "<" then return (l < r) and 1 or 0
-      elseif node.op == "<=" then return (l <= r) and 1 or 0
-      elseif node.op == ">" then return (l > r) and 1 or 0
-      elseif node.op == ">=" then return (l >= r) and 1 or 0
-      elseif node.op == "=" or node.op == "==" then return (math.abs(l - r) < 1e-6) and 1 or 0
-      elseif node.op == "!=" then return (math.abs(l - r) >= 1e-6) and 1 or 0
+
+      local lv, lt = self:eval_ast(node.lhs, ctx)
+      local rv, rt = self:eval_ast(node.rhs, ctx)
+      if lt or rt then
+        return 0, true
+      end
+      local l, r = to_num(lv), to_num(rv)
+
+      if node.op == "+" then return l + r, false
+      elseif node.op == "-" then return l - r, false
+      elseif node.op == "*" then return l * r, false
+      elseif node.op == "%" then return (r ~= 0) and (l / r) or 0, false
+      elseif node.op == "%%" then return (r ~= 0) and math.fmod(l, r) or 0, false
+      -- SimC expressions.cpp: <? is TOK_MAX (max), >? is TOK_MIN (min)
+      elseif node.op == "<?" then return math.max(l, r), false
+      elseif node.op == ">?" then return math.min(l, r), false
+      elseif node.op == "<" then return (l < r) and 1 or 0, false
+      elseif node.op == "<=" then return (l <= r) and 1 or 0, false
+      elseif node.op == ">" then return (l > r) and 1 or 0, false
+      elseif node.op == ">=" then return (l >= r) and 1 or 0, false
+      elseif node.op == "=" or node.op == "==" then return (math.abs(l - r) < 1e-9) and 1 or 0, false
+      elseif node.op == "!=" then return (math.abs(l - r) >= 1e-9) and 1 or 0, false
+      elseif node.op == "~=" then return fp_eq(l, r) and 1 or 0, false
+      elseif node.op == "~!=" then return (not fp_eq(l, r)) and 1 or 0, false
+      elseif node.op == "~<" then return (l < r and not fp_eq(l, r)) and 1 or 0, false
+      elseif node.op == "~<=" then return (l < r or fp_eq(l, r)) and 1 or 0, false
+      elseif node.op == "~>" then return (l > r and not fp_eq(l, r)) and 1 or 0, false
+      elseif node.op == "~>=" then return (l > r or fp_eq(l, r)) and 1 or 0, false
       end
     end
-    return 0
+
+    return 0, true
+  end
+
+  local function exec_variable(self, entry, ctx)
+    local name = entry.opts.name
+    if not name or name == "" then return end
+
+    if entry.default_ast and self._var_defaults[name] == nil then
+      local dv, dt = self:eval_ast(entry.default_ast, ctx)
+      self._var_defaults[name] = dt and 0 or to_num(dv)
+    end
+    local def_val = self._var_defaults[name] or 0
+    if self._vars[name] == nil then
+      self._vars[name] = def_val
+    end
+
+    local op = entry.opts.op or "set"
+    local cur = self._vars[name]
+    local cur_tainted = self._var_tainted[name] == true
+
+    if op == "reset" then
+      self._vars[name] = def_val
+      self._var_tainted[name] = false
+      return
+    elseif op == "print" or op == "report" then
+      return
+    elseif op == "floor" then
+      if entry.val_ast then
+        local v, vt = self:eval_ast(entry.val_ast, ctx)
+        if vt then self._var_tainted[name] = true; return end
+        self._vars[name] = math.floor(to_num(v))
+        self._var_tainted[name] = false
+      else
+        if cur_tainted then return end
+        self._vars[name] = math.floor(to_num(cur))
+      end
+      return
+    elseif op == "ceil" then
+      if entry.val_ast then
+        local v, vt = self:eval_ast(entry.val_ast, ctx)
+        if vt then self._var_tainted[name] = true; return end
+        self._vars[name] = math.ceil(to_num(v))
+        self._var_tainted[name] = false
+      else
+        if cur_tainted then return end
+        self._vars[name] = math.ceil(to_num(cur))
+      end
+      return
+    elseif op == "setif" then
+      if not entry.var_cond_ast or not entry.val_ast or not entry.val_else_ast then
+        self:record_unsupported("variable." .. name .. ":setif_missing_args", "invalid_variable_setif")
+        self._var_tainted[name] = true
+        return
+      end
+      local cv, ct = self:eval_ast(entry.var_cond_ast, ctx)
+      if ct then
+        self._var_tainted[name] = true
+        return
+      end
+      local chosen_ast = to_bool(cv) and entry.val_ast or entry.val_else_ast
+      local v, vt = self:eval_ast(chosen_ast, ctx)
+      if vt then
+        self._var_tainted[name] = true
+      else
+        self._vars[name] = to_num(v)
+        self._var_tainted[name] = false
+      end
+      return
+    end
+
+    -- Binary / value-based operations
+    local val, vt = 0, false
+    if entry.val_ast then
+      val, vt = self:eval_ast(entry.val_ast, ctx)
+    elseif op == "set" then
+      val = 1
+    else
+      self:record_unsupported("variable." .. name .. ":" .. op .. "_missing_value", "invalid_variable_op")
+      self._var_tainted[name] = true
+      return
+    end
+    local v = to_num(val)
+
+    if op == "set" then
+      if vt then self._var_tainted[name] = true; return end
+      self._vars[name] = v
+      self._var_tainted[name] = false
+      return
+    end
+
+    if cur_tainted or vt then
+      self._var_tainted[name] = true
+      return
+    end
+
+    if op == "add" then
+      self._vars[name] = cur + v
+    elseif op == "sub" then
+      self._vars[name] = cur - v
+    elseif op == "mul" then
+      self._vars[name] = cur * v
+    elseif op == "div" then
+      self._vars[name] = (v == 0) and 0 or (cur / v)
+    elseif op == "pow" then
+      self._vars[name] = cur ^ v
+    elseif op == "mod" then
+      self._vars[name] = (v == 0) and 0 or math.fmod(cur, v)
+    elseif op == "min" then
+      self._vars[name] = math.min(cur, v)
+    elseif op == "max" then
+      self._vars[name] = math.max(cur, v)
+    else
+      self:record_unsupported("variable.op=" .. tostring(op), "unsupported_variable_op")
+      self._var_tainted[name] = true
+    end
   end
 
   --- Run compiled APL lists and return the first ready action + trace.
@@ -299,6 +556,8 @@ function M.new_evaluator(resolver_fn)
     if depth > 8 then return nil end
     if depth == 0 then
       self._vars = {}
+      self._var_defaults = {}
+      self._var_tainted = {}
       self._unsupported = {}
       self._unsupported_set = {}
     end
@@ -306,28 +565,39 @@ function M.new_evaluator(resolver_fn)
     local entries = lists[list_name]
     if not entries then return nil end
 
+    ctx = ctx or {}
+    local prev_action = ctx._current_action
+
     for i = 1, #entries do
       local entry = entries[i]
+      ctx._current_action = entry.action
       local cond_ok = true
       if entry.cond_ast then
-        cond_ok = to_bool(self:eval_ast(entry.cond_ast, ctx))
+        local cv, ct = self:eval_ast(entry.cond_ast, ctx)
+        cond_ok = (not ct) and to_bool(cv)
       end
 
       if entry.action == "variable" and entry.opts.name then
         if cond_ok then
-          self._vars[entry.opts.name] = entry.val_ast and self:eval_ast(entry.val_ast, ctx) or 1
+          exec_variable(self, entry, ctx)
         end
       elseif entry.action == "call_action_list" and entry.opts.name then
         if cond_ok then
           local hit = self:run(lists, ctx, action_ready_fn, entry.opts.name, depth + 1)
-          if hit then return hit end
+          if hit then
+            ctx._current_action = prev_action
+            return hit
+          end
         end
       elseif entry.action == "run_action_list" and entry.opts.name then
         if cond_ok then
-          return self:run(lists, ctx, action_ready_fn, entry.opts.name, depth + 1)
+          local hit = self:run(lists, ctx, action_ready_fn, entry.opts.name, depth + 1)
+          ctx._current_action = prev_action
+          return hit
         end
       elseif cond_ok then
         if not action_ready_fn or action_ready_fn(entry.action, entry, ctx) then
+          ctx._current_action = prev_action
           return {
             action = entry.action,
             list = list_name,
@@ -338,6 +608,8 @@ function M.new_evaluator(resolver_fn)
         end
       end
     end
+
+    ctx._current_action = prev_action
     return nil
   end
 

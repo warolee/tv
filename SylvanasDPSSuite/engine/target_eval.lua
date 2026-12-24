@@ -20,10 +20,37 @@ local function dist_3d(a, b)
   return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
+local HP_HISTORY_TTL_SEC = 30.0
+
+local function normalize_cast_times(raw_start, raw_end, now, game_time_ms)
+  local s = tonumber(raw_start) or 0
+  local e = tonumber(raw_end) or 0
+  if s <= 0 or e <= s then
+    return s, e
+  end
+  local has_distinct_ms = type(game_time_ms) == "number" and math.abs(game_time_ms - now * 1000) > 1000
+  if has_distinct_ms and math.abs(e - game_time_ms) < math.abs(e - now) then
+    return now + (s - game_time_ms) / 1000, now + (e - game_time_ms) / 1000
+  elseif e > 1e7 and now < 1e7 then
+    return s / 1000, e / 1000
+  end
+  return s, e
+end
+
 function M.new(adapter)
   local te = {
-    _hp_history = {}, -- [unit_key] = { { t, hp } }
+    _hp_history = {}, -- [unit_key] = { first_t, first_hp, last_t, last_hp }
+    _last_prune_at = 0,
   }
+
+  function te:_prune_hp_history(now)
+    for key, hist in pairs(self._hp_history) do
+      if not hist or (now - (hist.last_t or 0)) > HP_HISTORY_TTL_SEC or now < (hist.last_t or 0) then
+        self._hp_history[key] = nil
+      end
+    end
+    self._last_prune_at = now
+  end
 
   function te:_estimate_ttd(unit, hp, max_hp, now)
     local api_ttd = adapter:get_time_to_die_unit(unit)
@@ -35,7 +62,7 @@ function M.new(adapter)
     end
     local key = tostring(unit)
     local hist = self._hp_history[key]
-    if not hist then
+    if not hist or hp > hist.last_hp or now < hist.last_t or (now - hist.last_t) > HP_HISTORY_TTL_SEC then
       hist = { first_t = now, first_hp = hp, last_t = now, last_hp = hp }
       self._hp_history[key] = hist
       return (safe(function() return unit:is_boss() end, false)) and 120 or 30
@@ -53,7 +80,7 @@ function M.new(adapter)
     return (safe(function() return unit:is_boss() end, false)) and 120 or 30
   end
 
-  function te:_build_enemy_entry(unit, me, me_pos, now, aura_cache_fn)
+  function te:_build_enemy_entry(unit, me, me_pos, now, game_time_ms, aura_cache_fn)
     local hp = safe(function() return unit:get_health() end, 1)
     local max_hp = safe(function() return unit:get_max_health() end, 1)
     if max_hp <= 0 then max_hp = 1 end
@@ -64,6 +91,26 @@ function M.new(adapter)
     local edge_dist = math.max(0, raw_dist - br_me - br_u)
     local debuffs = aura_cache_fn(unit, "debuff")
     local buffs   = aura_cache_fn(unit, "buff")
+    local is_casting = safe(function() return unit:is_casting_spell() end, false)
+    local is_channeling = safe(function() return unit:is_channelling_spell() end, false)
+    local cast_id = 0
+    local raw_start, raw_end = 0, 0
+    if is_casting then
+      cast_id = safe(function() return unit:get_active_spell_id() end, 0)
+      raw_start = safe(function() return unit:get_active_spell_cast_start_time() end, 0)
+      raw_end = safe(function() return unit:get_active_spell_cast_end_time() end, 0)
+    elseif is_channeling then
+      cast_id = safe(function() return unit:get_active_channel_spell_id() end, 0)
+      raw_start = safe(function()
+        if unit.get_active_channel_cast_start_time then return unit:get_active_channel_cast_start_time() end
+        return unit.get_active_spell_cast_start_time and unit:get_active_spell_cast_start_time() or 0
+      end, 0)
+      raw_end = safe(function()
+        if unit.get_active_channel_cast_end_time then return unit:get_active_channel_cast_end_time() end
+        return unit.get_active_spell_cast_end_time and unit:get_active_spell_cast_end_time() or 0
+      end, 0)
+    end
+    local cast_start, cast_end = normalize_cast_times(raw_start, raw_end, now, game_time_ms)
     return {
       unit = unit,
       key = tostring(unit),
@@ -81,18 +128,11 @@ function M.new(adapter)
       ttd = self:_estimate_ttd(unit, hp, max_hp, now),
       debuffs = debuffs,
       buffs = buffs,
-      is_casting = safe(function() return unit:is_casting_spell() end, false),
-      is_channeling = safe(function() return unit:is_channelling_spell() end, false),
-      cast_spell_id = safe(function()
-        if unit.is_casting_spell and unit:is_casting_spell() and unit.get_active_spell_id then
-          return unit:get_active_spell_id()
-        elseif unit.is_channelling_spell and unit:is_channelling_spell() and unit.get_active_channel_spell_id then
-          return unit:get_active_channel_spell_id()
-        end
-        return 0
-      end, 0),
-      cast_start = safe(function() return unit:get_active_spell_cast_start_time() end, 0),
-      cast_end = safe(function() return unit:get_active_spell_cast_end_time() end, 0),
+      is_casting = is_casting,
+      is_channeling = is_channeling,
+      cast_spell_id = cast_id,
+      cast_start = cast_start,
+      cast_end = cast_end,
       interruptable = safe(function() return unit:is_active_spell_interruptable() end, false),
     }
   end
@@ -101,6 +141,10 @@ function M.new(adapter)
     local me = snap.player.unit
     local me_pos = snap.player.position
     local now = snap.now
+    local game_time_ms = snap.game_time_ms
+    if (now - (self._last_prune_at or 0)) >= 10.0 or now < (self._last_prune_at or 0) then
+      self:_prune_hp_history(now)
+    end
     local max_range = (cfg.runtime and cfg.runtime.maxTargetRange) or 40
     local melee_range = (cfg.runtime and cfg.runtime.meleeRange) or 6.5
     local aoe_radius = (cfg.runtime and cfg.runtime.aoeScanRadius) or 10.0
@@ -121,7 +165,7 @@ function M.new(adapter)
       local cc_weak = safe(function() return u.is_cc_weak and u:is_cc_weak() end, false)
       if immune or cc_weak then return end
 
-      local entry = self:_build_enemy_entry(u, me, me_pos, now, snap.aura_cache_fn)
+      local entry = self:_build_enemy_entry(u, me, me_pos, now, game_time_ms, snap.aura_cache_fn)
       if entry.dist <= max_range then
         seen[u] = true
         enemies[#enemies + 1] = entry

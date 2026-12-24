@@ -229,16 +229,53 @@ T.suite("Assassination Rogue 12-Scenario Regression Suite", function()
   end)
 
   T.test("12. Unsupported talents/APL expressions & Patch spell-ID variants", function()
-    -- Use Midnight spec-variant Envenom (196819) & older Crimson Tempest (121411)
-    local learned = MockAdapter.default_assa_learned({ [32645] = false, [196819] = true, [1247227] = false, [121411] = true })
+    -- Use Midnight spec-variant Envenom (196819), Mutilate (1752), & Crimson Tempest (121411)
+    local learned = MockAdapter.default_assa_learned({
+      [32645] = false, [196819] = true,
+      [1329] = false, [1752] = true,
+      [1247227] = false, [121411] = true,
+    })
     local _, rt, player = make_env({
       learned = learned,
-      cooldowns = { [360194] = 60, [385627] = 30, [5938] = 10 },
+      cooldowns = { [360194] = 110, [385627] = 30, [5938] = 10, [1856] = 90 },
     })
     player._powers[4] = 5
     local rec = rt:tick()
     T.eq(rec.action_id, "envenom_overcap")
     T.eq(rec.spell_id, 196819, "must resolve Midnight variant Envenom ID 196819")
     T.ok(rec.apl_parity ~= nil)
+    -- Verify raid_event.adds.in (from actions.vanish) surfaces explicitly in unsupported_expressions
+    T.gt(#rec.unsupported_expressions, 0, "Theoretical SimC tokens evaluated in APL must surface in unsupported_expressions")
+    T.eq(rec.unsupported_expressions[1].expr, "raid_event.adds.in")
+
+    -- Verify variant Mutilate (1752)
+    player._powers[4] = 2
+    local rec_mut = rt:tick()
+    T.eq(rec_mut.action_id, "mutilate")
+    T.eq(rec_mut.spell_id, 1752, "must resolve variant Mutilate ID 1752")
+
+    -- Verify variant Crimson Tempest (121411) in AoE
+    local m1 = MockAdapter.make_unit({
+      name = "Mob1", hostile = true, pos = { x = 2, y = 0, z = 0 }, ttd = 40,
+      debuffs = {
+        { buff_id = 703, expire_time = 114, duration = 18, count = 1 },
+        { buff_id = 1943, expire_time = 120, duration = 24, count = 1 },
+        { buff_id = 457129, expire_time = 150, duration = 60, count = 2 },
+      },
+    })
+    local m2 = MockAdapter.make_unit({ name = "Mob2", hostile = true, pos = { x = 3, y = 1, z = 0 }, ttd = 40 })
+    local _, rt_aoe = make_env({
+      player = MockAdapter.make_unit({
+        is_player = true, in_combat = true,
+        powers = { [3] = 80, [4] = 2 }, max_powers = { [3] = 100, [4] = 7 },
+        buffs = { { buff_id = 32645, expire_time = 105, duration = 6, count = 1 } },
+      }),
+      objects = { player, m1, m2 },
+      learned = learned,
+      cooldowns = { [360194] = 60, [385627] = 30, [5938] = 10 },
+    })
+    local rec_ct = rt_aoe:tick()
+    T.eq(rec_ct.action_id, "crimson_tempest")
+    T.eq(rec_ct.spell_id, 121411, "must resolve variant Crimson Tempest ID 121411")
   end)
 end)

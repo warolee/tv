@@ -21,9 +21,6 @@ function M.install(runtime, menu_els)
       if runtime.config.runtime.enabled == false then
         return out
       end
-      if cp_helper.on_update then
-        pcall(function() cp_helper:on_update(menu_els) end)
-      end
       local key_name = "?"
       if key_helper and menu_els.kb_assist then
         pcall(function() key_name = key_helper:get_key_name(menu_els.kb_assist:get_key_code()) end)

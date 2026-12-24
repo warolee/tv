@@ -181,16 +181,25 @@ function M.render_profiles(rot, y0, runtime, on_profile_applied)
 
   y = line(rot, x, y, rot.colors.secondary_accent, "Telemetry & Combat Audit Export (scripts_data/SylvanasDPSSuite/reports/):")
   if button(rot, x, y, 125, 24, "Export JSON", false) then
-    runtime.persistence:export_report("combat_audit.json", runtime.telemetry:export_json())
-    runtime.adapter:log("[SylvanasDPSSuite] Exported combat_audit.json")
+    if runtime.persistence:export_report("combat_audit.json", runtime.telemetry:export_json()) then
+      runtime.adapter:log("[SylvanasDPSSuite] Exported combat_audit.json")
+    else
+      runtime.adapter:log_warning("[SylvanasDPSSuite] Export failed: combat_audit.json (file I/O unavailable)")
+    end
   end
   if button(rot, x + 132, y, 125, 24, "Export CSV", false) then
-    runtime.persistence:export_report("combat_snapshots.csv", runtime.telemetry:export_csv())
-    runtime.adapter:log("[SylvanasDPSSuite] Exported combat_snapshots.csv")
+    if runtime.persistence:export_report("combat_snapshots.csv", runtime.telemetry:export_csv()) then
+      runtime.adapter:log("[SylvanasDPSSuite] Exported combat_snapshots.csv")
+    else
+      runtime.adapter:log_warning("[SylvanasDPSSuite] Export failed: combat_snapshots.csv (file I/O unavailable)")
+    end
   end
   if button(rot, x + 264, y, 145, 24, "Export HTML Report", false) then
-    runtime.persistence:export_report("combat_audit.html", runtime.telemetry:export_html())
-    runtime.adapter:log("[SylvanasDPSSuite] Exported combat_audit.html")
+    if runtime.persistence:export_report("combat_audit.html", runtime.telemetry:export_html()) then
+      runtime.adapter:log("[SylvanasDPSSuite] Exported combat_audit.html")
+    else
+      runtime.adapter:log_warning("[SylvanasDPSSuite] Export failed: combat_audit.html (file I/O unavailable)")
+    end
   end
   y = y + 32
 

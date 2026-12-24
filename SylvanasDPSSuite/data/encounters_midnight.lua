@@ -31,14 +31,15 @@ M.BY_SPELL_ID = {
 }
 
 --- Keyword heuristics when DBM/BigWigs emits a bar without a mapped spell ID.
+--- Uses plain lowercase substring arrays (Lua patterns do NOT support regex '|').
 M.KEYWORDS = {
-  { pattern = "soak|eruption|nova|quake|scream|tempest|aoe|storm", category = "raid_damage",     severity = "medium" },
-  { pattern = "tank|buster|cleave|smash|annihilat|crush",          category = "tank_damage",     severity = "high" },
-  { pattern = "move|beam|charge|laser|dirge|run|tornado|vortex",   category = "forced_movement", severity = "medium" },
-  { pattern = "immune|shield|aegis|intermission|phase|fly|submerge",category = "invulnerability", severity = "high" },
-  { pattern = "add|spawn|summon|reinforcement|wave|whelp|totem",   category = "add_spawn",       severity = "medium" },
-  { pattern = "vulnerab|exposed|amplify|burn|weakened|staggered",  category = "vulnerability",   severity = "high" },
-  { pattern = "volley|heal|mend|fear|curse",                       category = "interrupt_critical", severity = "high" },
+  { keywords = { "soak", "eruption", "nova", "quake", "scream", "tempest", "aoe", "storm" },      category = "raid_damage",        severity = "medium" },
+  { keywords = { "tank", "buster", "cleave", "smash", "annihilat", "crush" },                     category = "tank_damage",        severity = "high" },
+  { keywords = { "move", "beam", "charge", "laser", "dirge", "run", "tornado", "vortex" },        category = "forced_movement",    severity = "medium" },
+  { keywords = { "immune", "shield", "aegis", "intermission", "phase", "fly", "submerge" },       category = "invulnerability",    severity = "high" },
+  { keywords = { "add", "spawn", "summon", "reinforcement", "wave", "whelp", "totem" },           category = "add_spawn",          severity = "medium" },
+  { keywords = { "vulnerab", "exposed", "amplify", "burn", "weakened", "staggered" },             category = "vulnerability",      severity = "high" },
+  { keywords = { "volley", "heal", "mend", "fear", "curse" },                                     category = "interrupt_critical", severity = "high" },
 }
 
 return M

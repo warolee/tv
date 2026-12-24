@@ -201,6 +201,7 @@ T.suite("Core & Brain Subsystems", function()
       "actions+=/call_action_list,name=sub,if=variable.st&!buff.missing.up",
       "actions+=/mutilate",
       "actions.sub=envenom,if=combo_points>=5&raid_event.adds.in>10",
+      "actions.sub+=/envenom,if=combo_points>=5",
     })
     local ev = APLEngine.new_evaluator(function(ident, _ctx)
       if ident == "spell_targets.fan_of_knives" then return 1, true end
@@ -211,6 +212,7 @@ T.suite("Core & Brain Subsystems", function()
     end)
     local hit = ev:run(apl, {})
     T.eq(hit.action, "envenom")
+    T.eq(hit.raw, "actions.sub+=/envenom,if=combo_points>=5", "Tainted first line must be skipped; supported fallback must match")
     T.eq(#ev:unsupported_list(), 1)
     T.eq(ev:unsupported_list()[1].expr, "raid_event.adds.in")
   end)

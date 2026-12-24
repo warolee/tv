@@ -44,6 +44,51 @@ function M.watched_cooldowns()
   }
 end
 
+function M.cooldown_sync_pairs()
+  return {
+    {
+      primary = "deathmark",
+      secondary = "kingsbane",
+      sync_window_sec = 2.0,
+      max_wait_sec = 5.0,
+      min_ttd = 18,
+      delay_reason_code = "PRED_SYNC_DEATHMARK_KINGSBANE",
+      synced_reason_code = "PRED_DEATHMARK_SYNCED",
+    },
+  }
+end
+
+function M.defensive_kit()
+  return {
+    FEINT            = Spells.SPELLS.FEINT[1],
+    CLOAK_OF_SHADOWS = Spells.SPELLS.CLOAK_OF_SHADOWS[1],
+    EVASION          = Spells.SPELLS.EVASION[1],
+    CRIMSON_VIAL     = Spells.SPELLS.CRIMSON_VIAL[1],
+  }
+end
+
+function M.interrupt_kit()
+  return {
+    kick_id        = Spells.SPELLS.KICK[1],
+    kick_name      = "Kick",
+    kick_range     = 6.5,
+    cheap_shot_id  = Spells.SPELLS.CHEAP_SHOT[1],
+    kidney_shot_id = Spells.SPELLS.KIDNEY_SHOT[1],
+  }
+end
+
+function M.telemetry_auras()
+  return {
+    player_buffs = {
+      envenom = Spells.BUFFS.ENVENOM,
+    },
+    target_debuffs = {
+      garrote = Spells.DEBUFFS.GARROTE,
+      rupture = Spells.DEBUFFS.RUPTURE,
+    },
+  }
+end
+
 function M.count_active_bleeds(snap, targets, combat_state)
   local count = 0
   for i = 1, #(targets.enemies or {}) do
@@ -63,6 +108,7 @@ local function apl_resolver(ident, ctx)
   local deb = t and t.debuffs or {}
   local tal = ctx.talents
   local cd = ctx.cooldowns.spells
+  local act = ctx._current_action
 
   if ident == "stealthed.rogue" then return p.stealthed and 1 or 0, true end
   if ident == "combo_points" then return p.cp, true end
@@ -84,21 +130,36 @@ local function apl_resolver(ident, ctx)
   if ident == "buff.scent_of_blood.stack" then return cs:buff_stacks(snap, Spells.BUFFS.SCENT_OF_BLOOD), true end
 
   -- DoTs
-  if ident == "dot.garrote.ticking" then return cs:has_debuff(deb, Spells.DEBUFFS.GARROTE) and 1 or 0, true end
-  if ident == "dot.garrote.remains" then return cs:debuff_remains(deb, Spells.DEBUFFS.GARROTE), true end
-  if ident == "dot.garrote.pmultiplier" then return t and cs:get_dot_pmultiplier(t.unit, 703) or 1.0, true end
-  if ident == "dot.rupture.ticking" then return cs:has_debuff(deb, Spells.DEBUFFS.RUPTURE) and 1 or 0, true end
-  if ident == "dot.rupture.remains" then return cs:debuff_remains(deb, Spells.DEBUFFS.RUPTURE), true end
+  local garrote_rem = cs:debuff_remains(deb, Spells.DEBUFFS.GARROTE)
+  local rupture_rem = cs:debuff_remains(deb, Spells.DEBUFFS.RUPTURE)
+  if ident == "dot.garrote.ticking" then return garrote_rem > 0 and 1 or 0, true end
+  if ident == "dot.garrote.remains" then return garrote_rem, true end
+  if ident == "dot.garrote.pmultiplier" then return t and cs:get_dot_pmultiplier(t.unit, 703, garrote_rem) or 1.0, true end
+  if ident == "dot.rupture.ticking" then return rupture_rem > 0 and 1 or 0, true end
+  if ident == "dot.rupture.remains" then return rupture_rem, true end
   if ident == "dot.deathmark.ticking" then return cs:has_debuff(deb, Spells.DEBUFFS.DEATHMARK) and 1 or 0, true end
   if ident == "active_dot.garrote" then return ctx.bleed_counts.garrote, true end
   if ident == "active_dot.rupture" then return ctx.bleed_counts.rupture, true end
 
-  if ident == "remains" then return cs:debuff_remains(deb, Spells.DEBUFFS.GARROTE), true end
-  if ident == "pmultiplier" then return t and cs:get_dot_pmultiplier(t.unit, 703) or 1.0, true end
+  -- Action-scoped DoT tokens (SimC resolves unqualified remains/pmultiplier/refreshable to current action)
+  if ident == "remains" then
+    if act == "rupture" then return rupture_rem, true end
+    if act == "crimson_tempest" then return cs:debuff_remains(deb, Spells.DEBUFFS.CRIMSON_TEMPEST), true end
+    return garrote_rem, true
+  end
+  if ident == "pmultiplier" then
+    if act == "rupture" then return 1.0, true end
+    return t and cs:get_dot_pmultiplier(t.unit, 703, garrote_rem) or 1.0, true
+  end
   if ident == "refreshable" then
-    local gr = cs:debuff_remains(deb, Spells.DEBUFFS.GARROTE)
-    local rr = cs:debuff_remains(deb, Spells.DEBUFFS.RUPTURE)
-    return (cs:is_refreshable(gr, 18, 0.30) or cs:is_refreshable(rr, tal.rupture_base_dur, 0.30)) and 1 or 0, true
+    local ratio = (ctx.config and ctx.config.rotation and ctx.config.rotation.pandemicRatio) or 0.30
+    if act == "rupture" then
+      return cs:is_refreshable(rupture_rem, tal.rupture_base_dur, ratio) and 1 or 0, true
+    elseif act == "crimson_tempest" then
+      local cr = cs:debuff_remains(deb, Spells.DEBUFFS.CRIMSON_TEMPEST)
+      return cs:is_refreshable(cr, 12, ratio) and 1 or 0, true
+    end
+    return cs:is_refreshable(garrote_rem, 18, ratio) and 1 or 0, true
   end
 
   -- Cooldowns
@@ -177,7 +238,7 @@ function M.recommend(ctx)
       end
     end
 
-    if spec_cfg.autoStealthOoc ~= false and not p.stealthed and cd.vanish and cs:is_learned(Spells.SPELLS.STEALTH)
+    if spec_cfg.autoStealthOoc ~= false and not p.stealthed and cs:is_learned(Spells.SPELLS.STEALTH)
         and ctx.adapter:get_spell_cooldown(Spells.SPELLS.STEALTH[1]) <= 0.1 then
       return build_rec(cs, Spells.SPELLS.STEALTH, p.unit, "stealth", "utility",
         "ASSA_OOC_STEALTH", "Entering Stealth out of combat for Improved Garrote / Ambush opener", 0.95),
@@ -202,6 +263,7 @@ function M.recommend(ctx)
   local apl_parity, unsupported_exprs = nil, {}
   if cfg.rotation.useAplDiagnostics ~= false then
     local apl_ctx = {
+      config = cfg,
       snap = snap,
       combat_state = cs,
       targets = targets,
@@ -218,6 +280,7 @@ function M.recommend(ctx)
       if act == "deathmark" then return cd.deathmark and cd.deathmark.ready and cs:is_learned(Spells.SPELLS.DEATHMARK) end
       if act == "kingsbane" then return cd.kingsbane and cd.kingsbane.ready and cs:is_learned(Spells.SPELLS.KINGSBANE) end
       if act == "vanish" then return cd.vanish and cd.vanish.ready and cs:is_learned(Spells.SPELLS.VANISH) end
+      if act == "garrote" then return cd.garrote and cd.garrote.ready and cs:is_learned(Spells.SPELLS.GARROTE) and p.energy >= 45 end
       if act == "thistle_tea" then return cd.thistle_tea and cd.thistle_tea.ready and cs:is_learned(Spells.SPELLS.THISTLE_TEA) end
       if act == "crimson_tempest" then return cs:is_learned(Spells.SPELLS.CRIMSON_TEMPEST) and p.energy >= 45 end
       if act == "shiv" then return cd.shiv and cd.shiv.ready and cs:is_learned(Spells.SPELLS.SHIV) and p.energy >= 20 end
@@ -237,9 +300,14 @@ function M.recommend(ctx)
     }
   end
 
-  if not ctx.movement.in_melee and target.melee_dist > 6.5 then
+  if cfg.movement and cfg.movement.requireLos ~= false and not ctx.movement.in_los then
+    reject("melee_abilities", "OUT_OF_LOS", string.format("Target %s is out of line of sight", target.name))
+    return finish(build_rec(cs, 0, target.unit, "move_to_los", "wait",
+      "ASSA_OUT_OF_LOS", string.format("Target %s out of line of sight", target.name), 0.99))
+  end
+
+  if not ctx.movement.in_melee then
     reject("melee_abilities", "OUT_OF_MELEE_RANGE", string.format("Target %s is %.1f yds away", target.name, target.melee_dist))
-    -- Allow Fan of Knives / Poisoned Knife? Stay honest: wait/move into melee
     return finish(build_rec(cs, 0, target.unit, "move_to_melee", "wait",
       "ASSA_OUT_OF_RANGE", string.format("Target %s out of melee range (%.1f yds)", target.name, target.melee_dist), 0.99))
   end
@@ -271,7 +339,7 @@ function M.recommend(ctx)
   local imp_garrote  = cs:has_buff(snap, Spells.BUFFS.IMPROVED_GARROTE)
   local darkest_night = cs:has_buff(snap, Spells.BUFFS.DARKEST_NIGHT)
   local blindside    = cs:has_buff(snap, Spells.BUFFS.BLINDSIDE)
-  local garrote_pmult = cs:get_dot_pmultiplier(target.unit, 703)
+  local garrote_pmult = cs:get_dot_pmultiplier(target.unit, 703, garrote_rem)
   local is_single    = not targets.is_aoe
   local min_dot_ttd  = cfg.rotation.minTtdDotApplySec or 10
 
@@ -458,6 +526,9 @@ function M.recommend(ctx)
     elseif p.energy_pct > 30 and (target.ttd < 12 or targets.target_count >= 4) and p.energy >= 35 then
       return finish(build_rec(cs, Spells.SPELLS.ENVENOM, target.unit, "envenom_aoe_cycle", "finisher",
         "ASSA_SPEND_ENVENOM_AOE", "AoE/short-TTD Envenom spend to keep buffs rolling", 0.89))
+    elseif cfg.rotation.allowPooling == false and p.energy >= 35 then
+      return finish(build_rec(cs, Spells.SPELLS.ENVENOM, target.unit, "envenom_no_pool", "finisher",
+        "ASSA_SPEND_ENVENOM_NO_POOL", "Pooling disabled -> immediate Envenom spend", 0.90))
     else
       reject("envenom", "ASSA_POOLING_ENVENOM", string.format("Pooling Energy (%.0f%%) while Envenom buff has %.1fs rem", p.energy_pct, envenom_rem))
       return finish(build_rec(cs, 0, target.unit, "pool_energy", "pool",

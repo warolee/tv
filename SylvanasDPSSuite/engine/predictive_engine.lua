@@ -9,7 +9,7 @@ local M = {}
 function M.new()
   local pe = {}
 
-  function pe:evaluate(snap, targets, res_pred, cooldowns, encounter, cfg)
+  function pe:evaluate(snap, targets, res_pred, cooldowns, encounter, cfg, sync_pairs)
     local pc = cfg.prediction or {}
     if pc.enabled == false then
       return {
@@ -49,34 +49,46 @@ function M.new()
       pool_reason_code = "PRED_POOL_FOR_ADD_SPAWN"
     end
 
-    -- Compare immediate vs delayed CD send (e.g. Deathmark vs Kingsbane alignment)
+    -- Compare immediate vs delayed CD send using spec-declared cooldown sync pairs
     local comparisons = {}
-    local dm = cooldowns.spells and cooldowns.spells.deathmark
-    local kb = cooldowns.spells and cooldowns.spells.kingsbane
-    if pc.compareAlternatives ~= false and dm and kb then
-      if dm.ready and kb.remains > 2.0 and kb.remains <= 5.0 and cooldowns.effective_ttd >= 18 then
-        comparisons[#comparisons + 1] = {
-          subject = "deathmark_vs_kingsbane",
-          immediate_action = "deathmark_now",
-          delayed_action = string.format("wait_%.1fs_for_kingsbane", kb.remains),
-          recommended = "delay",
-          reason_code = "PRED_SYNC_DEATHMARK_KINGSBANE",
-          reason = string.format("Kingsbane ready in %.1fs (within 3-5s horizon); brief hold doubles Deathmark+Kingsbane ramp", kb.remains),
-        }
-        if not hold_major_cds then
-          hold_major_cds = true
-          hold_reason_code = "PRED_SYNC_DEATHMARK_KINGSBANE"
-          hold_reason = comparisons[#comparisons].reason
+    if pc.compareAlternatives ~= false and type(sync_pairs) == "table" and cooldowns.spells then
+      for i = 1, #sync_pairs do
+        local pair = sync_pairs[i]
+        local primary_cd = cooldowns.spells[pair.primary]
+        local sec_cd = cooldowns.spells[pair.secondary]
+        local sync_win = pair.sync_window_sec or 2.0
+        local max_wait = pair.max_wait_sec or 5.0
+        local min_ttd = pair.min_ttd or 18
+        if primary_cd and sec_cd then
+          if primary_cd.ready and sec_cd.remains > sync_win and sec_cd.remains <= max_wait and cooldowns.effective_ttd >= min_ttd then
+            local rcode = pair.delay_reason_code or ("PRED_SYNC_" .. string.upper(pair.primary .. "_" .. pair.secondary))
+            local rmsg = string.format("%s ready in %.1fs (within %.0fs horizon); brief hold aligns %s+%s burst",
+              pair.secondary, sec_cd.remains, max_wait, pair.primary, pair.secondary)
+            comparisons[#comparisons + 1] = {
+              subject = pair.primary .. "_vs_" .. pair.secondary,
+              immediate_action = pair.primary .. "_now",
+              delayed_action = string.format("wait_%.1fs_for_%s", sec_cd.remains, pair.secondary),
+              recommended = "delay",
+              reason_code = rcode,
+              reason = rmsg,
+            }
+            if not hold_major_cds then
+              hold_major_cds = true
+              hold_reason_code = rcode
+              hold_reason = rmsg
+            end
+          elseif primary_cd.ready and sec_cd.remains <= sync_win then
+            comparisons[#comparisons + 1] = {
+              subject = pair.primary .. "_vs_" .. pair.secondary,
+              immediate_action = pair.primary .. "_now",
+              delayed_action = "hold",
+              recommended = "immediate",
+              reason_code = pair.synced_reason_code or ("PRED_" .. string.upper(pair.primary) .. "_SYNCED"),
+              reason = string.format("%s aligned (<=%.1fs); sending %s immediately maximizes overlap",
+                pair.secondary, sync_win, pair.primary),
+            }
+          end
         end
-      elseif dm.ready and kb.remains <= 2.0 then
-        comparisons[#comparisons + 1] = {
-          subject = "deathmark_vs_kingsbane",
-          immediate_action = "deathmark_now",
-          delayed_action = "hold",
-          recommended = "immediate",
-          reason_code = "PRED_DEATHMARK_SYNCED",
-          reason = "Kingsbane aligned (<=2s); sending Deathmark immediately maximizes overlap",
-        }
       end
     end
 
