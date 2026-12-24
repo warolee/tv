@@ -91,7 +91,7 @@ local function register_encounter_defs(encounter_state, defs, skip_experimental)
   local arr = defs.encounters or defs
   for i = 1, #arr do
     local d = arr[i]
-    if type(d) == "table" and (not skip_experimental or d.experimental ~= true) then
+    if type(d) == "table" and (not skip_experimental or (d.experimental ~= true and d.season ~= "season3")) then
       pcall(encounter_state.register_encounter, encounter_state, d)
     end
   end
@@ -184,6 +184,10 @@ function M.new(adapter, opts)
     local s3 = Config.is_season3_active(rm.config)
     if s3 ~= rm._last_s3_registered then
       rm._last_s3_registered = s3
+      if rm.encounter_state and type(rm.encounter_state.clear_encounters) == "function" then
+        rm.encounter_state:clear_encounters()
+      end
+      register_encounter_defs(rm.encounter_state, S2Encounters, false)
       if s3 then
         register_encounter_defs(rm.encounter_state, S3Encounters, false)
       end
@@ -245,6 +249,12 @@ function M.new(adapter, opts)
   end
 
   function rm:on_spell_cast(spell_id, caster, target)
+    if type(spell_id) == "table" then
+      local payload = spell_id
+      spell_id = payload.spell_id or payload.id
+      caster = payload.caster
+      target = payload.target
+    end
     if self.combat_state and self.combat_state.on_spell_cast then
       pcall(self.combat_state.on_spell_cast, self.combat_state, spell_id, caster, target)
     end
@@ -463,7 +473,12 @@ function M.new(adapter, opts)
         pcall(self.telemetry.record_api_failure, self.telemetry, "runtime_analysis", err_msg, now)
       end
       if self.adapter and self.adapter.log_error then
-        Util.throttle_error(self.adapter, "runtime_analysis", err_msg, now, 5.0)
+        local a = self.adapter
+        Util.throttle_error("runtime_analysis", err_msg, {
+          now = function() return now end,
+          throttle = 5.0,
+          warn = function(m) pcall(a.log_error, a, m) end,
+        })
       end
       return err_rec
     end

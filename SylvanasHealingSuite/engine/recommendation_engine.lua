@@ -433,6 +433,9 @@ function M.new()
           elseif target_member.connected == false then
             is_valid_cand = false
             reject_reason = "target_disconnected"
+          elseif target_member.in_los == false then
+            is_valid_cand = false
+            reject_reason = "OUT_OF_LOS"
           elseif (target_member.in_range == false) or (max_range > 0 and is_finite(target_member.dist) and target_member.dist > max_range) then
             is_valid_cand = false
             reject_reason = "OUT_OF_RANGE"

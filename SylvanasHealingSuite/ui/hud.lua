@@ -111,7 +111,9 @@ local function format_expanded_group(health, roster)
       end
     end
     if #parts > 0 then
-      local worst = health.worst_subgroup and (" (worst G" .. tostring(health.worst_subgroup) .. ")") or ""
+      local ws = health.worst_subgroup
+      local worst_g = (type(ws) == "table") and ws.subgroup or ws
+      local worst = (worst_g ~= nil) and (" (worst G" .. tostring(worst_g) .. ")") or ""
       return "Subgroups: " .. table.concat(parts, " ") .. worst
     end
   end

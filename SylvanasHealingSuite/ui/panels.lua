@@ -795,9 +795,11 @@ function M.render_group_health(rot, y0, runtime)
   if size > 5 and health and type(health.subgroup_health) == "table" then
     -- 40p Raid subgroup grid (4 cols x 2 rows)
     y = y + 3
+    local ws = health.worst_subgroup
+    local worst_g = (type(ws) == "table") and ws.subgroup or ws
     y = line(rot, x, y, pal.jade_soft, string.format(
       "Subgroup Grid (source: %s | worst: G%s deficit %s):",
-      tostring(sub_src), tostring(health.worst_subgroup or "-"),
+      tostring(sub_src), tostring(worst_g or "-"),
       fmt_pct(health.worst_subgroup_deficit_pct)))
     local cols = 4
     local gap = 8
@@ -810,7 +812,7 @@ function M.render_group_health(rot, y0, runtime)
         local row_i = math.floor((g - 1) / cols)
         local gx = x + col_i * (cell_w + gap)
         local gy = y + row_i * (cell_h + 6)
-        local is_worst = (health.worst_subgroup == g and (sg.size or 0) > 0)
+        local is_worst = (worst_g == g and (sg.size or 0) > 0)
         draw_rect_filled(rot.window, V2(gx, gy), V2(gx + cell_w, gy + cell_h), pal.card_bg, 2)
         draw_rect(rot.window, V2(gx, gy), V2(gx + cell_w, gy + cell_h),
           is_worst and pal.warn_border or pal.card_border, 2, 1)
@@ -1280,9 +1282,15 @@ function M.render_fistweaving_stats(rot, y0, runtime)
     end
   end
   local auras = (tel_sum and type(tel_sum.aura_uptimes_pct) == "table") and tel_sum.aura_uptimes_pct or {}
-  local melee_up = (tel_sum and tel_sum.melee_uptime_pct) or nil
-  local jft_up = auras.jadefire_teachings
-  local at_up = auras.ancient_teachings
+  local last_a = (type(runtime) == "table" and type(runtime.last_analysis) == "table") and runtime.last_analysis or nil
+  local combat = last_a and last_a.combat or nil
+  local prof_rep = last_a and last_a.profile_report or nil
+  local melee_up = (tel_sum and tel_sum.melee_uptime_pct)
+    or (combat and combat.melee_uptime_pct)
+    or (prof_rep and prof_rep.melee_uptime_pct)
+    or nil
+  local jft_up = auras["Jadefire Teachings"] or auras.jadefire_teachings or auras[388026]
+  local at_up = auras["Ancient Teachings"] or auras.ancient_teachings or auras[388023]
 
   y = line(rot, x, y, pal.text_primary, string.format(
     "Enabled: %s | Melee: %s (Uptime: %s) | RWK Range: %s | Enemies: %d",
@@ -1517,23 +1525,32 @@ function M.render_telemetry_replay(rot, y0, runtime)
     local recs  = b.recommendations or b.decisions or { count = 0, capacity = tel_cfg.maxRecommendations or 0 }
     local evs   = b.events or { count = 0, capacity = tel_cfg.maxEvents or 0 }
     local casts = b.casts or { count = 0, capacity = tel_cfg.maxCasts or 0 }
-    local errs  = b.errors or { count = 0, capacity = tel_cfg.maxErrors or 0 }
+    local api_f = b.api_failures or { count = 0, capacity = tel_cfg.maxApiFailures or 0 }
+    local drw_f = b.draw_failures or { count = 0, capacity = tel_cfg.maxDrawFailures or 0 }
+    local err_cnt = (api_f.count or 0) + (drw_f.count or 0)
+    local err_cap = (api_f.capacity or 0) + (drw_f.capacity or 0)
     local deaths_buf = b.deaths
     local deaths_cnt = (type(deaths_buf) == "table" and deaths_buf.count)
       or ds.deaths_count or ds.deaths or (sum and sum.deaths_count) or 0
     local deaths_cap = (type(deaths_buf) == "table" and deaths_buf.capacity) or (tel_cfg.maxDeaths or 50)
+    local s_ticks = ds.sampled_ticks or (sum and sum.sampled_ticks) or 0
+    local t_ticks = ds.total_ticks_seen or (sum and sum.total_ticks_seen) or s_ticks
 
     y = line(rot, x, y, pal.text_primary, string.format(
       "Snapshots: %d/%d | Recs: %d/%d | Events: %d/%d | Casts: %d/%d",
       snaps.count or 0, snaps.capacity or 0, recs.count or 0, recs.capacity or 0,
       evs.count or 0, evs.capacity or 0, casts.count or 0, casts.capacity or 0))
     y = line(rot, x, y, pal.text_secondary, string.format(
-      "Deaths: %d/%d (10s lookback) | Errors: %d/%d | Ticks: %d",
-      deaths_cnt, deaths_cap, errs.count or 0, errs.capacity or 0, ds.ticks or (sum and sum.ticks) or 0))
+      "Deaths: %d/%d (10s lookback) | Errors: %d/%d (API %d, Draw %d) | Ticks: %d/%d",
+      deaths_cnt, deaths_cap, err_cnt, err_cap, api_f.count or 0, drw_f.count or 0, s_ticks, t_ticks))
   elseif sum then
+    local s_ticks = sum.sampled_ticks or sum.total_ticks_seen or 0
+    local t_ticks = sum.total_ticks_seen or s_ticks
+    local total_errs = (sum.api_failures_total or sum.api_failure_count or 0)
+      + (sum.draw_failures_total or sum.draw_failure_count or 0)
     y = line(rot, x, y, pal.text_secondary, string.format(
-      "Ticks: %d | Deaths: %d | Errors: %d",
-      sum.ticks or 0, sum.deaths_count or sum.deaths or 0, sum.errors or 0))
+      "Ticks: %d/%d | Deaths: %d | Errors: %d",
+      s_ticks, t_ticks, sum.deaths_count or sum.deaths or 0, total_errs))
   else
     y = line(rot, x, y, pal.text_disabled, "Telemetry diagnostics unavailable (wire RuntimeManager / Telemetry).")
   end

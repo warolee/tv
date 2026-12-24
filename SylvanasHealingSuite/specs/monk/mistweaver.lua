@@ -79,13 +79,7 @@ local VALID_TIER_OVERRIDES = {
   mid3_4pc_ptr = true,
 }
 
-local BUFF_TYPE_NAMES = {
-  [1] = "magic",
-  [2] = "curse",
-  [3] = "disease",
-  [4] = "poison",
-  [9] = "enrage",
-}
+-- Numeric debuff type IDs are NEVER hardcoded; resolved exclusively via adapter:buff_types().
 
 local function is_finite(v)
   return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
@@ -398,9 +392,29 @@ local function find_aura(list, id_or_list, now)
   return nil, 0, 0
 end
 
-local function normalize_debuff_type(d)
+local function build_buff_type_reverse(adapter)
+  local rev = {}
+  if type(adapter) ~= "table" and type(adapter) ~= "userdata" then
+    return rev
+  end
+  local ok, bt = pcall(_invoke0, adapter, "buff_types")
+  if not ok or bt == NO_METHOD or type(bt) ~= "table" then
+    return rev
+  end
+  for name, val in pairs(bt) do
+    if type(name) == "string" and is_finite(val) then
+      rev[val] = string.lower(name)
+    end
+  end
+  return rev
+end
+
+local function normalize_debuff_type(d, rev_buff_types)
   if type(d) ~= "table" then
     return "unknown"
+  end
+  if type(d.dispel_type) == "string" and d.dispel_type ~= "" then
+    return string.lower(d.dispel_type)
   end
   if type(d.debuff_type) == "string" and d.debuff_type ~= "" then
     return string.lower(d.debuff_type)
@@ -411,8 +425,8 @@ local function normalize_debuff_type(d)
   if type(d.type) == "string" and d.type ~= "" then
     return string.lower(d.type)
   end
-  if type(d.type) == "number" then
-    local mapped = BUFF_TYPE_NAMES[d.type]
+  if type(d.type) == "number" and type(rev_buff_types) == "table" then
+    local mapped = rev_buff_types[d.type]
     if mapped then
       return mapped
     end
@@ -865,6 +879,39 @@ M.mana_model_hooks = {
     end
     return mx * (pct / 100)
   end,
+
+  regen_potential = function(combat, _prev_state, cfg)
+    local buffs = nil
+    local max_mana = 100000
+    if type(combat) == "table" then
+      if type(combat.player_buffs) == "table" then
+        buffs = combat.player_buffs
+      elseif type(combat.buffs) == "table" then
+        buffs = combat.buffs
+      elseif type(combat.player) == "table" and type(combat.player.buffs) == "table" then
+        buffs = combat.player.buffs
+      end
+      if is_finite(combat.max_mana) and combat.max_mana > 0 then
+        max_mana = combat.max_mana
+      elseif type(combat.player) == "table" and is_finite(combat.player.max_mana) and combat.player.max_mana > 0 then
+        max_mana = combat.player.max_mana
+      end
+    end
+    local _, _, stacks = find_aura(buffs, Spells.BUFFS.MANA_TEA_STACKS, 0)
+    if stacks <= 0 then
+      return { mana = 0, pct = 0, label = "Mana Tea (0)" }
+    end
+    local ret = M.mana_model_hooks.estimate_mana_tea_return({
+      mana_tea_stacks = stacks,
+      max_mana = max_mana,
+    }, cfg)
+    local total = is_finite(ret.total_mana) and ret.total_mana or 0
+    return {
+      mana = total,
+      pct = (max_mana > 0) and ((total / max_mana) * 100) or 0,
+      label = "Mana Tea (" .. tostring(stacks) .. ")",
+    }
+  end,
 }
 
 M.combat_state_hooks = {
@@ -943,6 +990,7 @@ function M.analyze(ctx)
   local dispel_candidates = {}
   local has_mass_magic = false
   local has_mass_pd = false
+  local rev_buff_types = nil
 
   for i = 1, #members do
     local m = members[i]
@@ -1028,7 +1076,10 @@ function M.analyze(ctx)
         end
         for j = 1, #debuff_list do
           local d = debuff_list[j]
-          local dtype = normalize_debuff_type(d)
+          if type(d) == "table" and type(d.type) == "number" and rev_buff_types == nil then
+            rev_buff_types = build_buff_type_reverse(adapter)
+          end
+          local dtype = normalize_debuff_type(d, rev_buff_types)
           if dtype == "magic" then has_mass_magic = true end
           if dtype == "poison" or dtype == "disease" then has_mass_pd = true end
           local can_dispel = false
@@ -1552,7 +1603,7 @@ function M.recommend(ctx)
         "MW_MID2_4PC_FREE_RWK",
         "Free no-CD MID2 4pc proc (1296687) active -> Rushing Wind Kick (zero mana, +100% heal from 2pc).",
         0.95)
-    elseif fw.in_melee or diag.enemy_unit ~= nil then
+    elseif fw.in_melee and diag.enemy_unit ~= nil then
       return make_rec(diag, rejected, "rising_sun_kick_mid2_proc", Spells.SPELLS.RISING_SUN_KICK[1], "proc", 4,
         diag.enemy_unit,
         "MW_MID2_4PC_FREE_RSK",
@@ -1782,8 +1833,34 @@ function M.build_descriptor(adapter)
     spell_registry = M.spell_registry,
     talent_registry = M.talent_registry,
     hot_aura_ids = M.hot_aura_ids,
-    external_absorb_ids = M.external_absorb_ids,
-    dispel_capabilities = M.dispel_capabilities,
+    external_absorb_ids = function(ctx)
+      return M.get_external_absorb_ids(type(ctx) == "table" and ctx.cfg or nil)
+    end,
+    dispel_capabilities = function(ctx)
+      local improved = false
+      if type(ctx) == "table" then
+        local a = ctx.adapter
+        if type(a) == "table" or type(a) == "userdata" then
+          local id = Spells.TALENTS.IMPROVED_DETOX[1]
+          local ok1, r1 = pcall(_invoke1, a, "has_spell", id)
+          if ok1 and r1 == true then
+            improved = true
+          else
+            local ok2, r2 = pcall(_invoke1, a, "is_spell_learned", id)
+            if ok2 and r2 == true then
+              improved = true
+            end
+          end
+        end
+        if not improved and (ctx.combat ~= nil or ctx.cfg ~= nil) then
+          local ok_t, det = pcall(Talents.detect, ctx.adapter, ctx.combat, ctx.cfg)
+          if ok_t and type(det) == "table" and type(det.talents) == "table" then
+            improved = det.talents.improved_detox == true
+          end
+        end
+      end
+      return Spells.get_dispel_capabilities(improved)
+    end,
     watched_cooldowns = M.watched_cooldowns,
     mana_model_hooks = M.mana_model_hooks,
     resource_model = M.resource_model,

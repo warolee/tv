@@ -221,6 +221,12 @@ local CATALOG = {
     source = "SylvanasDPSSuite live usage (absent from scratch core_api.lua)",
     notes = "Probed safely before writing files.",
   },
+  ["core.play_sound_by_id"] = {
+    status = "optional",
+    category = "audio",
+    source = "optional sound playback (absent from scratch core_api.lua)",
+    notes = "Optional WoW SoundKit alert; absent degrades silently without error.",
+  },
 
   -- Optional Common Modules & Utility Helpers
   ["common/enums"] = {

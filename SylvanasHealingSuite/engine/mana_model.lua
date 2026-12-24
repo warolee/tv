@@ -10,7 +10,7 @@ local Util = require("core/util")
 
 local M = {}
 
-local MAX_SAMPLES = 120
+local MAX_SAMPLES = 480
 local DEFAULT_MANA_WINDOW_SEC = 20.0
 local DEFAULT_HORIZONS = { 1, 3, 5, 10, 30 }
 local MIN_SAMPLES_FOR_RATE = 2

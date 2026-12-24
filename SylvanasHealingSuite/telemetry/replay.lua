@@ -234,8 +234,176 @@ local function normalize_learned_map(raw)
   return out
 end
 
+local function make_replay_unit(opts)
+  opts = (type(opts) == "table") and opts or {}
+  local max_hp = (is_finite(opts.max_hp) and opts.max_hp > 0) and opts.max_hp or 1000000
+  local hp = is_finite(opts.hp) and opts.hp or (is_finite(opts.hp_pct) and (max_hp * opts.hp_pct * 0.01) or max_hp)
+  local max_mana = (is_finite(opts.max_mana) and opts.max_mana > 0) and opts.max_mana or 100000
+  local mana = is_finite(opts.mana) and opts.mana or (is_finite(opts.mana_pct) and (max_mana * opts.mana_pct * 0.01) or max_mana)
+  local pos = (type(opts.pos) == "table") and { x = opts.pos.x or 0, y = opts.pos.y or 0, z = opts.pos.z or 0 } or { x = 0, y = 0, z = 0 }
+  local role_str = type(opts.role) == "string" and string.lower(opts.role) or "dps"
+  local role_id = (role_str == "tank" and 0) or (role_str == "healer" and 1) or 2
+  local u = {
+    _name = tostring(opts.name or "Unit"),
+    _class_id = opts.class_id or 0,
+    _spec_id = opts.spec_id or 0,
+    _role_str = role_str,
+    _role_id = role_id,
+    _hp = hp,
+    _max_hp = max_hp,
+    _shield = is_finite(opts.shield) and opts.shield or 0,
+    _powers = { [0] = mana },
+    _max_powers = { [0] = max_mana },
+    _pos = pos,
+    _dead = (opts.dead == true),
+    _ghost = (opts.ghost == true),
+    _feigning = (opts.feigning == true),
+    _in_combat = (opts.in_combat == true),
+    _is_player = (opts.is_player ~= false),
+    _party_member = (opts.party_member ~= false),
+    _hostile = (opts.hostile == true),
+    _friendly = (opts.friendly ~= false),
+    _visible = (opts.visible ~= false),
+    _connected = opts.connected,
+    _buffs = (type(opts.buffs) == "table") and Util.deep_copy(opts.buffs) or {},
+    _debuffs = (type(opts.debuffs) == "table") and Util.deep_copy(opts.debuffs) or {},
+    _subgroup = opts.subgroup,
+    _npc_id = opts.npc_id or 0,
+    _is_boss = (opts.is_boss == true),
+    _casting = (opts.casting == true),
+    _cast_spell_id = opts.cast_spell_id or 0,
+    _cast_start = opts.cast_start or 0,
+    _cast_end = opts.cast_end or 0,
+    _channel_id = opts.channel_spell_id or 0,
+    _interruptable = (opts.interruptable == true),
+  }
+  function u:is_valid() return true end
+  function u:is_visible() return self._visible end
+  function u:is_dead() return self._dead end
+  function u:is_ghost() return self._ghost end
+  function u:is_feign_death() return self._feigning end
+  function u:is_in_combat() return self._in_combat end
+  function u:is_player() return self._is_player end
+  function u:is_party_member() return self._party_member end
+  function u:is_enemy() return self._hostile end
+  function u:is_boss() return self._is_boss end
+  function u:can_attack(other)
+    return self._hostile ~= (type(other) == "table" and other._hostile == true)
+  end
+  function u:get_name() return self._name end
+  function u:get_npc_id() return self._npc_id end
+  function u:get_health() return self._hp end
+  function u:get_max_health() return self._max_hp end
+  function u:get_total_shield() return self._shield end
+  function u:get_power(pt) return self._powers[pt or 0] or 0 end
+  function u:get_max_power(pt) return self._max_powers[pt or 0] or 100000 end
+  function u:get_position() return self._pos end
+  function u:get_class() return self._class_id end
+  function u:get_class_id() return self._class_id end
+  function u:get_specialization_id() return self._spec_id end
+  function u:get_rotation() return 0 end
+  function u:is_mounted() return false end
+  function u:get_group_role() return self._role_id end
+  function u:get_buffs() return self._buffs end
+  function u:get_debuffs() return self._debuffs end
+  function u:get_active_cast_spell_id() return self._casting and self._cast_spell_id or 0 end
+  function u:is_casting_spell() return self._casting end
+  function u:get_active_spell_cast_start_time() return self._cast_start end
+  function u:get_active_spell_cast_end_time() return self._cast_end end
+  function u:get_active_channel_spell_id() return self._channel_id end
+  function u:is_active_spell_interruptable() return self._interruptable end
+  function u:get_target() return self._target end
+  function u:is_moving() return false end
+  if u._subgroup ~= nil then
+    function u:get_subgroup() return self._subgroup end
+  end
+  if u._connected ~= nil then
+    function u:is_connected() return self._connected end
+  end
+  return u
+end
+
+local function make_replay_adapter()
+  local a = {
+    is_mock = true,
+    manual_control_only = true,
+    _now = 0,
+    _player = nil,
+    _objects = {},
+    _learned = {},
+    _cooldowns = {},
+    _charges = {},
+    _equipped = {},
+    _incoming = { total = 0, phys = 0, mag = 0 },
+    _instance = {},
+  }
+  function a:now() return self._now end
+  function a:now_us() return self._now * 1e6 end
+  function a:game_time_ms() return self._now * 1000 end
+  function a:set_time(t) self._now = is_finite(t) and t or 0 end
+  function a:set_player(p) self._player = p end
+  function a:get_local_player() return self._player end
+  function a:set_objects(objs) self._objects = objs or {} end
+  function a:get_all_objects() return self._objects end
+  function a:get_visible_objects() return self._objects end
+  function a:get_ally_list_around()
+    local out = {}
+    for i = 1, #self._objects do
+      local o = self._objects[i]
+      if o and o._friendly and not o._hostile then out[#out + 1] = o end
+    end
+    return out
+  end
+  function a:get_enemy_list_around()
+    local out = {}
+    for i = 1, #self._objects do
+      local o = self._objects[i]
+      if o and o._hostile then out[#out + 1] = o end
+    end
+    return out
+  end
+  function a:get_class_id(u) return u and u._class_id or 0 end
+  function a:get_specialization_id(u) return u and u._spec_id or 0 end
+  function a:get_unit_role(u) return u and u._role_str or "dps" end
+  function a:set_learned(m) self._learned = m or {} end
+  function a:has_spell(id) return self._learned[id] == true end
+  function a:is_spell_learned(id) return self._learned[id] == true end
+  function a:set_cooldown(id, rem) self._cooldowns[id] = rem end
+  function a:get_spell_cooldown(id) return self._cooldowns[id] or 0 end
+  function a:set_charges(id, cur, mx) self._charges[id] = { cur or 0, mx or 1 } end
+  function a:get_spell_charges(id)
+    local c = self._charges[id]
+    if c then return c[1], c[2] end
+    return nil, nil
+  end
+  function a:get_spell_name(id) return "Spell#" .. tostring(id) end
+  function a:set_equipped_item_ids(list) self._equipped = list or {} end
+  function a:get_equipped_item_ids() return self._equipped end
+  function a:set_incoming(t, p, m) self._incoming = { total = t or 0, phys = p or 0, mag = m or 0 } end
+  function a:get_incoming_damage() return self._incoming.total, self._incoming.phys, self._incoming.mag end
+  function a:set_instance_context(inst) self._instance = inst or {} end
+  function a:get_instance_id() return self._instance.instance_id or 0 end
+  function a:get_instance_name() return self._instance.instance_name or "" end
+  function a:get_instance_type() return self._instance.instance_type or "none" end
+  function a:get_difficulty_id() return self._instance.difficulty_id or 0 end
+  function a:get_keystone_level() return self._instance.keystone_level or 0 end
+  function a:is_line_of_sight() return true end
+  function a:buff_types() return {} end
+  function a:class_ids() return { MONK = 10 } end
+  function a:is_available_optional(obj, method)
+    return (type(obj) == "table" and type(obj[method]) == "function")
+  end
+  function a:capabilities()
+    return { core = true, object_manager = true, spell_book = true, manual_control_only = true }
+  end
+  function a:degraded_capabilities() return {} end
+  function a:log() end
+  function a:log_warning() end
+  function a:log_error() end
+  return a
+end
+
 local function make_default_runner()
-  local MockAdapter = require("tests/mock_adapter")
   local SpecRegistry = require("core/spec_registry")
   local Specs = require("specs/init")
   local CombatState = require("engine/combat_state")
@@ -248,7 +416,7 @@ local function make_default_runner()
   local RecommendationEngine = require("engine/recommendation_engine")
 
   local base_cfg = Config.default_config()
-  local adapter = MockAdapter.new({ now = 0 })
+  local adapter = make_replay_adapter()
   local registry = SpecRegistry.new()
   Specs.register_all(registry, adapter)
 
@@ -305,7 +473,7 @@ local function make_default_runner()
     local p_opts = build_unit_opts(p_spec, p_spec.role or "healer", p_spec.name or "SelfMistweaver", in_combat, false)
     p_opts.class_id = p_opts.class_id or 10
     p_opts.spec_id = p_opts.spec_id or 2
-    local player_unit = MockAdapter.make_unit(p_opts)
+    local player_unit = make_replay_unit(p_opts)
     adapter:set_player(player_unit)
 
     local raw_members = snap.members or snap.roster
@@ -319,11 +487,11 @@ local function make_default_runner()
             local merged = build_unit_opts(ms, p_opts.role, p_opts.name, in_combat, false)
             merged.class_id = merged.class_id or p_opts.class_id
             merged.spec_id = merged.spec_id or p_opts.spec_id
-            player_unit = MockAdapter.make_unit(merged)
+            player_unit = make_replay_unit(merged)
             adapter:set_player(player_unit)
             objs[#objs + 1] = player_unit
           else
-            objs[#objs + 1] = MockAdapter.make_unit(build_unit_opts(ms, ms.role or "dps", ms.name or ("Ally" .. tostring(mi)), in_combat, false))
+            objs[#objs + 1] = make_replay_unit(build_unit_opts(ms, ms.role or "dps", ms.name or ("Ally" .. tostring(mi)), in_combat, false))
           end
         end
       end
@@ -339,7 +507,7 @@ local function make_default_runner()
       for ei = 1, #snap.enemies do
         local es = snap.enemies[ei]
         if type(es) == "table" then
-          local eu = MockAdapter.make_unit(build_unit_opts(es, "dps", es.name or ("Enemy" .. tostring(ei)), in_combat, true))
+          local eu = make_replay_unit(build_unit_opts(es, "dps", es.name or ("Enemy" .. tostring(ei)), in_combat, true))
           enemies[#enemies + 1] = eu
           objs[#objs + 1] = eu
         end

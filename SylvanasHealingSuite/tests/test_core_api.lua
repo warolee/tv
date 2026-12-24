@@ -188,9 +188,9 @@ function M.run()
     end)
 
     -- 7-8: APICapabilities
-    T.it("api_capabilities: catalog has 110 entries across all 6 valid statuses", function()
+    T.it("api_capabilities: catalog has 111 entries across all 6 valid statuses", function()
       local counts = APICapabilities.summary_counts()
-      T.assert_eq(counts.total, 110, "expected 110 catalog entries")
+      T.assert_eq(counts.total, 111, "expected 111 catalog entries")
       local sum = 0
       for i = 1, #APICapabilities.STATUSES do
         local st = APICapabilities.STATUSES[i]

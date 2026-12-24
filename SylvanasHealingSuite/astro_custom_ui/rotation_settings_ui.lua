@@ -1218,30 +1218,27 @@ function RotationSettingsUI:_process_key_capture_input()
     end
 
     for key_code = 1, 255 do
-        if key_code == 1 or key_code == 2 then
-            goto continue_key
-        end
-        if core.input.is_key_pressed(key_code) then
-            if key_code == 27 then
+        if key_code ~= 1 and key_code ~= 2 then
+            if core.input.is_key_pressed(key_code) then
+                if key_code == 27 then
+                    self._active_key_capture = nil
+                    return
+                end
+
+                pcall(function()
+                    if key_code == 8 or key_code == 46 then
+                        if self._active_key_capture.element.set_key then
+                            self._active_key_capture.element:set_key(999)
+                        end
+                    elseif self._active_key_capture.element.set_key then
+                        self._active_key_capture.element:set_key(key_code)
+                    end
+                end)
+
                 self._active_key_capture = nil
                 return
             end
-
-            pcall(function()
-                if key_code == 8 or key_code == 46 then
-                    if self._active_key_capture.element.set_key then
-                        self._active_key_capture.element:set_key(999)
-                    end
-                elseif self._active_key_capture.element.set_key then
-                    self._active_key_capture.element:set_key(key_code)
-                end
-            end)
-
-            self._active_key_capture = nil
-            return
         end
-
-        ::continue_key::
     end
 end
 
@@ -1522,33 +1519,29 @@ function RotationSettingsUI:_render_tab_groups(section, y_offset)
     end
 
     for _, group in ipairs(section.groups) do
-        if not self:_is_entry_visible(group) then
-            goto continue_group
-        end
+        if self:_is_entry_visible(group) then
+            if group.label then
+                local label_pos = vec2.new(self._frame_layout.padding_side, y_offset)
+                self.window:render_text(self:_body_font_id(), label_pos,
+                    self.colors.primary_accent, group.label)
+                y_offset = y_offset + self.window:get_text_size(group.label).y + 6
+            end
 
-        if group.label then
-            local label_pos = vec2.new(self._frame_layout.padding_side, y_offset)
-            self.window:render_text(self:_body_font_id(), label_pos,
-                self.colors.primary_accent, group.label)
-            y_offset = y_offset + self.window:get_text_size(group.label).y + 6
-        end
-
-        if group.type == "checkbox_grid" then
-            y_offset = self:_render_checkbox_grid(group, y_offset)
-        elseif group.type == "slider_list" then
-            y_offset = self:_render_slider_list(group, y_offset)
-        elseif group.type == "combo_list" then
-            y_offset = self:_render_combo_list(group, y_offset)
-        elseif group.type == "keybind_grid" then
-            y_offset = self:_render_keybind_grid(group, y_offset)
-        elseif group.type == "custom_panel" and type(group.render) == "function" then
-            local ok, new_y = pcall(group.render, self, y_offset)
-            if ok and type(new_y) == "number" then
-                y_offset = new_y
+            if group.type == "checkbox_grid" then
+                y_offset = self:_render_checkbox_grid(group, y_offset)
+            elseif group.type == "slider_list" then
+                y_offset = self:_render_slider_list(group, y_offset)
+            elseif group.type == "combo_list" then
+                y_offset = self:_render_combo_list(group, y_offset)
+            elseif group.type == "keybind_grid" then
+                y_offset = self:_render_keybind_grid(group, y_offset)
+            elseif group.type == "custom_panel" and type(group.render) == "function" then
+                local ok, new_y = pcall(group.render, self, y_offset)
+                if ok and type(new_y) == "number" then
+                    y_offset = new_y
+                end
             end
         end
-
-        ::continue_group::
     end
 
     return y_offset

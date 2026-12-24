@@ -134,9 +134,11 @@ local function pick_event_color(pal, ev)
 end
 
 local function hot_status(member)
-  local has_hot = member.hot_covered == true
+  local has_hot = member.hot_covered == true or (Geom.is_finite(member.hot_count) and member.hot_count > 0)
   local min_rem = nil
-  if Geom.is_finite(member.hot_min_remaining) then
+  if (member.hot_count == nil or member.hot_count > 0)
+      and Geom.is_finite(member.hot_min_remaining)
+      and member.hot_min_remaining > 0 then
     min_rem = member.hot_min_remaining
     has_hot = true
   end

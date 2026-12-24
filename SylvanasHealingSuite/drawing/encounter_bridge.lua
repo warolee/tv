@@ -55,6 +55,7 @@ local function extract_remaining(timer, now)
   end
   local r = timer.remaining_sec
   if r == nil then r = timer.remaining end
+  if r == nil then r = timer.eta_sec end
   if r == nil then r = timer.time_left end
   if r == nil then r = timer.sec end
   if r ~= nil and Geom.is_finite(r) then

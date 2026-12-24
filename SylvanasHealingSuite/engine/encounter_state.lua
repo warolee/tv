@@ -246,6 +246,9 @@ function M.new(adapter)
     _spell_name_cache = {},
     _spell_name_count = 0,
     _encounter_def = nil,
+    _encounters = {},
+    _encounter_list = {},
+    _spell_categories = {},
     _state = empty_state(),
     _last_now = 0,
     _fault_count = 0,
@@ -287,11 +290,17 @@ function M.new(adapter)
   end
 
   local function classify_with_def(spell_id, text)
-    local def = inst._encounter_def
-    if def and type(def.spell_categories) == "table" and is_pos_num(spell_id) then
-      local meta = def.spell_categories[spell_id]
-      if type(meta) == "table" then
-        return meta.category or "unknown", meta.severity or "medium", Util.safe_num(meta.duration, 0)
+    if is_pos_num(spell_id) then
+      local def = inst._encounter_def
+      if def and type(def.spell_categories) == "table" then
+        local meta = def.spell_categories[spell_id]
+        if type(meta) == "table" then
+          return meta.category or "unknown", meta.severity or "medium", Util.safe_num(meta.duration, 0)
+        end
+      end
+      local merged = inst._spell_categories[spell_id]
+      if type(merged) == "table" then
+        return merged.category or "unknown", merged.severity or "medium", Util.safe_num(merged.duration, 0)
       end
     end
     local cat, sev = M.classify_text(text)
@@ -322,14 +331,38 @@ function M.new(adapter)
     end
   end
 
-  --- Register optional encounter metadata for automatic phase/spell classification.
+  --- Clear all registered encounter definitions and merged spell categories.
+  function inst:clear_encounters()
+    self._encounter_def = nil
+    clear_table(self._encounters)
+    clear_array(self._encounter_list)
+    clear_table(self._spell_categories)
+    self._state.encounter_name = ""
+  end
+
+  --- Register encounter metadata into the multi-encounter registry without clobbering prior spell_categories.
   function inst:register_encounter(def)
     if type(def) == "table" then
+      local key = def.encounter_id or def.id or def.name
+      if key ~= nil then
+        if self._encounters[key] == nil then
+          self._encounter_list[#self._encounter_list + 1] = def
+        end
+        self._encounters[key] = def
+      else
+        self._encounter_list[#self._encounter_list + 1] = def
+      end
+      if type(def.spell_categories) == "table" then
+        for sid, meta in pairs(def.spell_categories) do
+          if is_pos_num(sid) and type(meta) == "table" then
+            self._spell_categories[sid] = meta
+          end
+        end
+      end
       self._encounter_def = def
       self._state.encounter_name = (type(def.name) == "string") and def.name or ""
     else
-      self._encounter_def = nil
-      self._state.encounter_name = ""
+      self:clear_encounters()
     end
   end
 

@@ -663,6 +663,12 @@ function M.new(adapter)
 
   --- Handle spell-cast event, delegating to guarded spec hook and logging warnings on throw.
   function inst:on_spell_cast(spell_id, caster, target)
+    if type(spell_id) == "table" then
+      local payload = spell_id
+      spell_id = payload.spell_id or payload.id
+      caster = payload.caster
+      target = payload.target
+    end
     local sid = Util.safe_num(spell_id, 0)
     local now = current_now()
     local st = self._state

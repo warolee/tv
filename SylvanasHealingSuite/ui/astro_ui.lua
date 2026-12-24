@@ -859,7 +859,6 @@ function M.install(runtime)
       core.register_on_render_callback(function()
         pcall(function()
           if astro then astro:on_render() end
-          HUD.render(runtime)
         end)
       end)
     end)
