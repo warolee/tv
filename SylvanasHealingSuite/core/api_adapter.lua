@@ -1321,27 +1321,34 @@ function M.create_live()
     local dbm_ok, bw_ok = false, false
     local dbm = g_get(self._core, "DBM")
     if type(dbm) == "table" and type(dbm.RegisterCallback) == "function" then
+      self._dbm_ref = dbm
+      self._dbm_callbacks = {}
+      local cbs = self._dbm_callbacks
       dbm_ok = pcall(function()
-        dbm:RegisterCallback("DBM_TimerStart", function(_ev, id, msg, sec, _icon, _type, spell_id)
+        cbs["DBM_TimerStart"] = function(_ev, id, msg, sec, _icon, _type, spell_id)
           if type(on_timer_start) == "function" then
             pcall(on_timer_start, "DBM", id, tonumber(spell_id), Util.safe_num(tonumber(sec), 0), tostring(msg or ""))
           end
-        end)
-        dbm:RegisterCallback("DBM_TimerStop", function(_ev, id)
+        end
+        cbs["DBM_TimerStop"] = function(_ev, id)
           if type(on_timer_stop) == "function" then
             pcall(on_timer_stop, "DBM", id)
           end
-        end)
-        dbm:RegisterCallback("DBM_Announce", function(_ev, msg, _icon, _type, spell_id)
+        end
+        cbs["DBM_Announce"] = function(_ev, msg, _icon, _type, spell_id)
           if type(on_message) == "function" then
             pcall(on_message, "DBM", tonumber(spell_id), tostring(msg or ""))
           end
-        end)
+        end
+        dbm:RegisterCallback("DBM_TimerStart", cbs["DBM_TimerStart"])
+        dbm:RegisterCallback("DBM_TimerStop", cbs["DBM_TimerStop"])
+        dbm:RegisterCallback("DBM_Announce", cbs["DBM_Announce"])
       end)
     end
 
     local ace = resolve_ace_event(self._core)
     if ace and type(ace.RegisterMessage) == "function" then
+      self._ace_ref = ace
       self._bw_listener = self._bw_listener or {}
       local listener = self._bw_listener
       bw_ok = pcall(function()
@@ -1369,6 +1376,39 @@ function M.create_live()
     end
 
     return { dbm = dbm_ok, bigwigs = bw_ok }
+  end
+
+  --- Unregister DBM and BigWigs/AceEvent callbacks safely on unload.
+  function adapter:unregister_addon_bridges()
+    local dbm_unreg, bw_unreg = false, false
+    if self._dbm_ref and type(self._dbm_callbacks) == "table" then
+      local dbm = self._dbm_ref
+      if type(dbm.UnregisterCallback) == "function" then
+        dbm_unreg = pcall(function()
+          for ev, fn in pairs(self._dbm_callbacks) do
+            dbm:UnregisterCallback(ev, fn)
+          end
+        end)
+      end
+      self._dbm_callbacks = nil
+      self._dbm_ref = nil
+    end
+    if self._ace_ref and self._bw_listener then
+      local ace = self._ace_ref
+      local listener = self._bw_listener
+      if type(ace.UnregisterAllMessages) == "function" then
+        bw_unreg = pcall(ace.UnregisterAllMessages, listener)
+      elseif type(ace.UnregisterMessage) == "function" then
+        bw_unreg = pcall(function()
+          ace.UnregisterMessage(listener, "BigWigs_StartBar")
+          ace.UnregisterMessage(listener, "BigWigs_StopBar")
+          ace.UnregisterMessage(listener, "BigWigs_StopBars")
+          ace.UnregisterMessage(listener, "BigWigs_Message")
+        end)
+      end
+      self._ace_ref = nil
+    end
+    return { dbm = dbm_unreg, bigwigs = bw_unreg }
   end
 
   function adapter:register_on_spell_cast_callback(cb)

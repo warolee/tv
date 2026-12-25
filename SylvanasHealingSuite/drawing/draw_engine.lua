@@ -408,6 +408,12 @@ function M.new(adapter, opts)
     self._recent_errors:clear()
   end
 
+  --- Clear transient active-frame flags (safe on death, zoning, spec swap, or unload).
+  function engine:clear()
+    self.stats.truncated = false
+    self._cleared = true
+  end
+
   --- Execute one fault-isolated render frame. Never throws exceptions.
   function engine:render(ctx, cfg)
     local ok_ts, t_start = pcall(read_now_us, self._adapter)

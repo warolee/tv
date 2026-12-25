@@ -178,6 +178,9 @@ function M.new(adapter, opts)
     _last_s3_registered = Config.is_season3_active(cfg),
     _last_draw_err_seq = 0,
     _prev_in_combat = false,
+    _last_instance_id = nil,
+    _last_map_id = nil,
+    _unloaded = false,
   }
 
   local function sync_season_encounters()
@@ -210,6 +213,9 @@ function M.new(adapter, opts)
       local hooks = spec and spec.combat_state_hooks or nil
       if rm.combat_state and rm.combat_state.set_spec_hooks then
         rm.combat_state:set_spec_hooks(hooks)
+      end
+      if rm.draw_engine and type(rm.draw_engine.clear) == "function" then
+        rm.draw_engine:clear()
       end
     end
     return spec
@@ -277,9 +283,10 @@ function M.new(adapter, opts)
     end
     local cap_counts = APICapabilities.summary_counts()
     notes[#notes + 1] = string.format(
-      "API catalog: documented=%d, verified=%d, inferred=%d, optional=%d, unavailable=%d, pending_live=%d",
-      cap_counts.documented or 0, cap_counts.verified or 0, cap_counts.inferred or 0,
-      cap_counts.optional or 0, cap_counts.unavailable or 0, cap_counts.pending_live_validation or 0
+      "API catalog: documented=%d, verified_offline=%d, verified_live=%d, inferred=%d, optional=%d, unavailable=%d, pending_live=%d",
+      cap_counts.documented or 0, cap_counts.verified_offline or 0, cap_counts.verified_live or 0,
+      cap_counts.inferred or 0, cap_counts.optional or 0, cap_counts.unavailable or 0,
+      cap_counts.pending_live_validation or 0
     )
     notes[#notes + 1] = string.format(
       "Healing Contract v%d | Manual Control Only: %s | Season Mode: %s",
@@ -352,11 +359,35 @@ function M.new(adapter, opts)
     local combat = self.combat_state:capture(cfg, self.adapter, enemies)
     local now = combat.now or Util.safe_method(self.adapter, "now", 0)
 
+    -- Zoning cleanup: reset encounter timers and transient visuals when instance/map changes
+    local cur_inst_id = (self.adapter and self.adapter.get_instance_id) and Util.safe_method(self.adapter, "get_instance_id", nil) or nil
+    local cur_map_id = (self.adapter and self.adapter.get_map_id) and Util.safe_method(self.adapter, "get_map_id", nil) or nil
+    if (self._last_instance_id ~= nil and cur_inst_id ~= nil and cur_inst_id ~= self._last_instance_id)
+        or (self._last_map_id ~= nil and cur_map_id ~= nil and cur_map_id ~= self._last_map_id) then
+      if self.encounter_state and type(self.encounter_state.on_encounter_end) == "function" then
+        self.encounter_state:on_encounter_end()
+      end
+      if self.draw_engine and type(self.draw_engine.clear) == "function" then
+        self.draw_engine:clear()
+      end
+    end
+    if cur_inst_id ~= nil then self._last_instance_id = cur_inst_id end
+    if cur_map_id ~= nil then self._last_map_id = cur_map_id end
+
     if combat.in_combat ~= self._prev_in_combat then
+      local was_in_combat = self._prev_in_combat
       self._prev_in_combat = combat.in_combat == true
       self.mana_model:on_combat_change(self._prev_in_combat, now)
       self.health_analysis:on_combat_change(self._prev_in_combat, now)
       self.cooldown_analysis:on_combat_change(self._prev_in_combat, now)
+      if was_in_combat and not self._prev_in_combat then
+        if self.encounter_state and type(self.encounter_state.on_encounter_end) == "function" then
+          self.encounter_state:on_encounter_end()
+        end
+        if self.draw_engine and type(self.draw_engine.clear) == "function" then
+          self.draw_engine:clear()
+        end
+      end
     end
 
     local roster = self.group_state:scan(cfg, active_spec, self.adapter, self.combat_state)
@@ -438,6 +469,12 @@ function M.new(adapter, opts)
   end
 
   function rm:tick_analysis(force)
+    if self._unloaded then
+      local unl = make_fail_safe_rec("suite_unloaded", "SUITE_UNLOADED", "Healing suite has been unloaded.")
+      self.last_rec = unl
+      self.last_analysis = nil
+      return unl
+    end
     if self._ui_sync_fn then
       pcall(self._ui_sync_fn)
     end
@@ -513,9 +550,27 @@ function M.new(adapter, opts)
   end
 
   function rm:tick_draw(force)
+    if self._unloaded then
+      return { ok = true, skipped = true, reason = "unloaded" }
+    end
     local cfg = self.config
     if not (cfg.drawing and cfg.drawing.enabled == true) then
       return { ok = true, skipped = true, reason = "drawing_disabled" }
+    end
+    local a = self.last_analysis
+    if a ~= nil then
+      if a.active_spec == nil then
+        if self.draw_engine and type(self.draw_engine.clear) == "function" then
+          self.draw_engine:clear()
+        end
+        return { ok = true, skipped = true, reason = "inactive_spec" }
+      end
+      if a.combat and (a.combat.dead == true or a.combat.ghost == true) then
+        if self.draw_engine and type(self.draw_engine.clear) == "function" then
+          self.draw_engine:clear()
+        end
+        return { ok = true, skipped = true, reason = "player_dead" }
+      end
     end
     local now = self.adapter and self.adapter.now and Util.safe_method(self.adapter, "now", os.clock()) or os.clock()
     local interval_ms = Util.safe_num(cfg.runtime and cfg.runtime.drawIntervalMs, 33)
@@ -524,7 +579,6 @@ function M.new(adapter, opts)
     end
     self._last_draw_at = now
 
-    local a = self.last_analysis
     local draw_ctx = {
       now = now,
       roster = a and a.roster or nil,
@@ -574,9 +628,22 @@ function M.new(adapter, opts)
   end
 
   function rm:on_unload()
+    self._unloaded = true
     if self.persistence and self.persistence.flush_now then
       pcall(self.persistence.flush_now, self.persistence)
     end
+    if self.adapter and type(self.adapter.unregister_addon_bridges) == "function" then
+      pcall(self.adapter.unregister_addon_bridges, self.adapter)
+    end
+    if self.encounter_state and type(self.encounter_state.reset) == "function" then
+      pcall(self.encounter_state.reset, self.encounter_state)
+    end
+    if self.draw_engine and type(self.draw_engine.clear) == "function" then
+      pcall(self.draw_engine.clear, self.draw_engine)
+    end
+    self.last_analysis = nil
+    self.last_rec = make_fail_safe_rec("suite_unloaded", "SUITE_UNLOADED", "Healing suite has been unloaded.")
+    self.last_draw = { ok = true, skipped = true, reason = "unloaded" }
   end
 
   return rm

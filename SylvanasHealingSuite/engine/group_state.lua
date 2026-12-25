@@ -726,14 +726,14 @@ function M.new(adapter)
 
       -- Index buffs/debuffs (strict primary empty-table semantics)
       if has_buffs and type(raw_buffs) == "table" then
-        CombatState.index_aura_list(raw_buffs, now, "buff", gt_ms, false, m.buffs, m.buff_list)
+        CombatState.index_aura_list(raw_buffs, now, "buff", gt_ms, false, m.buffs, m.buff_list, me)
       else
-        CombatState.index_unit_auras(u, now, "buff", gt_ms, m.buffs, m.buff_list)
+        CombatState.index_unit_auras(u, now, "buff", gt_ms, m.buffs, m.buff_list, me)
       end
       if has_debuffs and type(raw_debuffs) == "table" then
-        CombatState.index_aura_list(raw_debuffs, now, "debuff", gt_ms, false, m.debuffs, m.debuff_list)
+        CombatState.index_aura_list(raw_debuffs, now, "debuff", gt_ms, false, m.debuffs, m.debuff_list, me)
       else
-        CombatState.index_unit_auras(u, now, "debuff", gt_ms, m.debuffs, m.debuff_list)
+        CombatState.index_unit_auras(u, now, "debuff", gt_ms, m.debuffs, m.debuff_list, me)
       end
 
       -- Track player-cast HoTs directly from buff_list so another healer's longer HoT never shadows ours
@@ -935,7 +935,10 @@ function M.new(adapter)
       end
     end
 
-    -- Deterministic membership hash (sorted key:subgroup pairs)
+    -- Deterministic membership hash (sorted key:subgroup pairs; trim tail on group shrink)
+    for hi = #self._hash_parts, count + 1, -1 do
+      self._hash_parts[hi] = nil
+    end
     if count > 1 then
       table.sort(self._hash_parts)
     end

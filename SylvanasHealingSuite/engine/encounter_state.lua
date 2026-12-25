@@ -215,6 +215,8 @@ local function empty_state()
     phase = 1,
     phase_changed_at = 0,
     phase_reason = "initial",
+    encounter_id = nil,
+    instance_name = "",
     encounter_name = "",
     boss_name = "",
     boss_npc_id = 0,
@@ -337,6 +339,8 @@ function M.new(adapter)
     clear_table(self._encounters)
     clear_array(self._encounter_list)
     clear_table(self._spell_categories)
+    self._state.encounter_id = nil
+    self._state.instance_name = ""
     self._state.encounter_name = ""
   end
 
@@ -360,7 +364,19 @@ function M.new(adapter)
         end
       end
       self._encounter_def = def
-      self._state.encounter_name = (type(def.name) == "string") and def.name or ""
+      -- Single-encounter registration activates immediately for unit tests;
+      -- multi-encounter catalogs resolve _active_encounter_def dynamically per instance/boss in update().
+      if #self._encounter_list == 1 then
+        self._active_encounter_def = def
+        self._state.encounter_id = def.encounter_id or def.id
+        self._state.instance_name = (type(def.instance_name) == "string") and def.instance_name or ""
+        self._state.encounter_name = (type(def.name) == "string") and def.name or ""
+      else
+        self._active_encounter_def = nil
+        self._state.encounter_id = nil
+        self._state.instance_name = ""
+        self._state.encounter_name = ""
+      end
     else
       self:clear_encounters()
     end
@@ -511,6 +527,65 @@ function M.new(adapter)
     return { dbm = false, bigwigs = false }
   end
 
+  --- Clear transient encounter timers and boss state on encounter/combat end.
+  function inst:on_encounter_end()
+    clear_table(self._timers)
+    self._timer_count = 0
+    local st = self._state
+    clear_array(st.timers)
+    clear_array(st.active_casts)
+    clear_array(st.damage_timeline)
+    st.boss_name = ""
+    st.boss_npc_id = 0
+    st.boss_hp_pct = nil
+    st.next_raid_damage = nil
+    st.next_tank_buster = nil
+    st.next_dispel_event = nil
+    st.next_heal_absorb = nil
+    st.next_critical_event = nil
+    st.has_timeline_data = false
+    st.timer_count = 0
+    st.active_cast_count = 0
+    st.phase = 1
+    st.phase_reason = "encounter_end"
+    if #self._encounter_list > 1 then
+      self._active_encounter_def = nil
+      st.encounter_id = nil
+      st.encounter_name = ""
+    end
+  end
+
+  local function match_active_encounter(inst_name, boss_name)
+    if #inst._encounter_list == 1 then
+      return inst._encounter_list[1]
+    end
+    local bl = (type(boss_name) == "string" and boss_name ~= "") and string.lower(boss_name) or nil
+    local il = (type(inst_name) == "string" and inst_name ~= "") and string.lower(inst_name) or nil
+    if bl ~= nil then
+      for ei = 1, #inst._encounter_list do
+        local d = inst._encounter_list[ei]
+        if type(d.name) == "string" and d.name ~= "" then
+          local dl = string.lower(d.name)
+          if dl == bl or string.find(dl, bl, 1, true) ~= nil or string.find(bl, dl, 1, true) ~= nil then
+            return d
+          end
+        end
+      end
+    end
+    if il ~= nil then
+      for ei = 1, #inst._encounter_list do
+        local d = inst._encounter_list[ei]
+        if type(d.instance_name) == "string" and string.lower(d.instance_name) == il then
+          return d
+        end
+        if type(d.name) == "string" and string.lower(d.name) == il then
+          return d
+        end
+      end
+    end
+    return nil
+  end
+
   function inst:reset()
     clear_table(self._timers)
     self._timer_count = 0
@@ -519,8 +594,14 @@ function M.new(adapter)
     clear_table(self._spell_name_cache)
     self._spell_name_count = 0
     self._state = empty_state()
-    if self._encounter_def and type(self._encounter_def.name) == "string" then
-      self._state.encounter_name = self._encounter_def.name
+    if #self._encounter_list == 1 then
+      local def = self._encounter_list[1]
+      self._encounter_def = def
+      self._state.encounter_id = def.encounter_id or def.id
+      self._state.instance_name = (type(def.instance_name) == "string") and def.instance_name or ""
+      self._state.encounter_name = (type(def.name) == "string") and def.name or ""
+    else
+      self._encounter_def = nil
     end
     self._last_now = 0
     self._fault_count = 0
@@ -697,17 +778,50 @@ function M.new(adapter)
       end
     end
 
-    -- Automatic phase detection from encounter definition boss HP% thresholds
-    local def = self._encounter_def
-    if def and boss_hp_pct ~= nil and type(def.phases) == "table" then
+    -- Resolve active encounter dynamically (multi-encounter safe)
+    local inst_name = ""
+    if a ~= nil and type(a.get_instance_name) == "function" then
+      local ok_in, iname = pcall(a.get_instance_name, a)
+      if ok_in and type(iname) == "string" then
+        inst_name = iname
+      end
+    end
+    local def = match_active_encounter(inst_name, boss_name)
+    self._active_encounter_def = def
+    if def ~= nil then
+      self._encounter_def = def
+      st.encounter_id = def.encounter_id or def.id
+      st.encounter_name = (type(def.name) == "string") and def.name or ""
+      st.instance_name = (inst_name ~= "") and inst_name or ((type(def.instance_name) == "string") and def.instance_name or "")
+    else
+      st.encounter_id = nil
+      st.encounter_name = ""
+      st.instance_name = inst_name
+    end
+
+    -- Automatic phase detection from encounter definition (supports { hp_pct, phase } tables and string phase labels)
+    local phase_labels = nil
+    if def and type(def.phases) == "table" then
+      local has_strings = false
       for pi = 1, #def.phases do
         local pdef = def.phases[pi]
-        if type(pdef) == "table" and is_finite(pdef.hp_pct) and boss_hp_pct <= pdef.hp_pct then
+        if type(pdef) == "table" and boss_hp_pct ~= nil and is_finite(pdef.hp_pct) and boss_hp_pct <= pdef.hp_pct then
           if pdef.npc_id == nil or pdef.npc_id == boss_npc_id then
             self:set_phase(pdef.phase, "boss_hp_threshold", now)
           end
+        elseif type(pdef) == "string" then
+          has_strings = true
         end
       end
+      if has_strings then
+        phase_labels = def.phases
+      end
+    end
+    st.phase_labels = phase_labels
+    if phase_labels ~= nil and type(st.phase) == "number" and phase_labels[st.phase] ~= nil then
+      st.phase_label = phase_labels[st.phase]
+    else
+      st.phase_label = (type(st.phase) == "string") and st.phase or nil
     end
 
     if tl_idx > 1 then

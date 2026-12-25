@@ -275,6 +275,10 @@ local function make_replay_unit(opts)
     _cast_start = opts.cast_start or 0,
     _cast_end = opts.cast_end or 0,
     _channel_id = opts.channel_spell_id or 0,
+    _channelling = (opts.channelling == true) or ((opts.channel_spell_id or 0) > 0),
+    _channel_start = opts.channel_start or 0,
+    _channel_end = opts.channel_end or 0,
+    _moving = (opts.moving == true),
     _interruptable = (opts.interruptable == true),
   }
   function u:is_valid() return true end
@@ -310,10 +314,13 @@ local function make_replay_unit(opts)
   function u:is_casting_spell() return self._casting end
   function u:get_active_spell_cast_start_time() return self._cast_start end
   function u:get_active_spell_cast_end_time() return self._cast_end end
+  function u:is_channelling_spell() return self._channelling end
   function u:get_active_channel_spell_id() return self._channel_id end
+  function u:get_active_channel_cast_start_time() return self._channel_start end
+  function u:get_active_channel_cast_end_time() return self._channel_end end
   function u:is_active_spell_interruptable() return self._interruptable end
   function u:get_target() return self._target end
-  function u:is_moving() return false end
+  function u:is_moving() return self._moving end
   if u._subgroup ~= nil then
     function u:get_subgroup() return self._subgroup end
   end
@@ -429,6 +436,29 @@ local function make_default_runner()
   local prediction_engine = PredictionEngine.new()
   local rec_engine = RecommendationEngine.new()
 
+  local S2Encounters = require("data/encounters_midnight_s2")
+  local S3Encounters = require("data/encounters_midnight_s3_ptr")
+  local prev_in_combat = false
+  local prev_s3 = false
+  local function sync_encounters(cfg)
+    local s3 = Config.is_season3_active(cfg)
+    if encounter_state and type(encounter_state.register_encounter) == "function" then
+      if s3 ~= prev_s3 or #(encounter_state._encounter_list or {}) == 0 then
+        prev_s3 = s3
+        if type(encounter_state.clear_encounters) == "function" then
+          encounter_state:clear_encounters()
+        end
+        local r2 = S2Encounters.encounters or S2Encounters
+        for i = 1, #r2 do encounter_state:register_encounter(r2[i]) end
+        if s3 then
+          local r3 = S3Encounters.encounters or S3Encounters
+          for i = 1, #r3 do encounter_state:register_encounter(r3[i]) end
+        end
+      end
+    end
+  end
+  sync_encounters(base_cfg)
+
   local function build_cfg(snap)
     local cfg = Util.deep_copy(base_cfg)
     if type(snap.cfg) == "table" then
@@ -466,6 +496,7 @@ local function make_default_runner()
     local t_val = is_finite(snap.t) and snap.t or idx
     adapter:set_time(t_val)
     local cfg = build_cfg(snap)
+    sync_encounters(cfg)
     local in_combat = (snap.in_combat == true)
 
     local objs = {}
@@ -566,6 +597,17 @@ local function make_default_runner()
     end
 
     local cs = combat_state:capture(cfg, adapter, enemies)
+    if cs.in_combat ~= prev_in_combat then
+      local was = prev_in_combat
+      prev_in_combat = (cs.in_combat == true)
+      mana_model:on_combat_change(prev_in_combat, t_val)
+      health_analysis:on_combat_change(prev_in_combat, t_val)
+      cooldown_analysis:on_combat_change(prev_in_combat, t_val)
+      if was and not prev_in_combat and type(encounter_state.on_encounter_end) == "function" then
+        encounter_state:on_encounter_end()
+      end
+    end
+
     local active_spec = registry:resolve(cs.class_id, cs.spec_id)
     local roster = group_state:scan(cfg, active_spec, adapter, cs)
     local enc = encounter_state:update(cfg, adapter, cs.pos, enemies)
@@ -573,23 +615,52 @@ local function make_default_runner()
     local mana = mana_model:update(cs, cfg, active_spec, adapter, snap.expected_remaining_sec)
     local cds = cooldown_analysis:evaluate(cs, enc, active_spec, cfg, adapter)
     local pred = prediction_engine:predict(roster, health, mana, enc, cfg)
-    local rec = rec_engine:synthesize({
+
+    local spec_ctx = {
       adapter = adapter,
+      combat_state = combat_state,
       combat = cs,
-      group = roster,
+      roster = roster,
+      group_state = group_state,
       encounter = enc,
       health = health,
       mana = mana,
       cooldowns = cds,
       prediction = pred,
+      cfg = cfg,
+      now = t_val,
+    }
+    local spec_diag = nil
+    if active_spec and type(active_spec.analyze) == "function" then
+      local ok_a, res_a = pcall(active_spec.analyze, spec_ctx)
+      if ok_a and type(res_a) == "table" then
+        spec_diag = res_a
+      end
+    end
+    spec_ctx.spec_diag = spec_diag
+
+    local rec = rec_engine:synthesize({
+      adapter = adapter,
+      combat = cs,
+      combat_state = combat_state,
+      group = roster,
+      roster = roster,
+      encounter = enc,
+      health = health,
+      mana = mana,
+      cooldowns = cds,
+      prediction = pred,
+      spec_diag = spec_diag,
       active_spec = active_spec,
       cfg = cfg,
+      now = t_val,
     })
 
     return {
       rec = rec,
       health = health,
       mana = mana,
+      spec_diag = spec_diag,
       season_mode = cfg.seasonMode,
     }
   end

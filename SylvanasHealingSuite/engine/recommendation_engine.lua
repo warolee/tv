@@ -469,10 +469,19 @@ function M.new()
             score = score + 20
           end
 
-          -- Conservative confidence blending: never understate prediction uncertainty
-          local conf = pred_conf
-          if is_finite(raw.confidence) then
-            conf = math.min(pred_conf, Util.clamp(raw.confidence, 0, 1))
+          -- Calibrated confidence: forecast/override recommendations clamp strictly to pred_conf;
+          -- reactive 0-second observed-state actions weight observed certainty higher than 5s forecasts.
+          local raw_conf = is_finite(raw.confidence) and Util.clamp(raw.confidence, 0, 1) or pred_conf
+          local is_forecast_driven = (#encounter_overrides > 0)
+            or (category == "proactive" or category == "precast" or category == "hold")
+          local conf
+          if is_forecast_driven then
+            conf = math.min(pred_conf, raw_conf)
+          else
+            local roster_degraded = (type(group) == "table" and group.degraded == true)
+            local target_stale = (target_member ~= nil and target_member.stale == true)
+            local obs_penalty = (roster_degraded and 0.12 or 0) + (target_stale and 0.15 or 0)
+            conf = Util.clamp(0.75 * raw_conf + 0.25 * pred_conf - obs_penalty, 0.05, 0.99)
           end
           local unc = Util.clamp(1 - conf, 0, 1)
           local band = band_for_confidence(conf)
@@ -489,7 +498,7 @@ function M.new()
             end
           end
 
-          -- Hard-enforce manual_control = true
+          -- Hard-enforce manual_control = true and preserve spec-level diagnostics
           valid_cands[#valid_cands + 1] = {
             manual_control = true,
             action_id = action_id,
@@ -506,6 +515,13 @@ function M.new()
             uncertainty = Util.round(unc, 4),
             confidence_band = band,
             unknown_factors = unk,
+            priority_tier = raw.priority_tier,
+            mistweaver_diag = raw.mistweaver_diag,
+            spec_diag = raw.spec_diag,
+            season_mode = raw.season_mode,
+            season3_active = raw.season3_active,
+            warnings = raw.warnings,
+            spec_alternatives_rejected = raw.alternatives_rejected,
           }
         else
           push_rejected(rejected, {
@@ -560,6 +576,23 @@ function M.new()
     end
 
     local top = valid_cands[1]
+    if type(top.spec_alternatives_rejected) == "table" then
+      local srej = top.spec_alternatives_rejected
+      for si = 1, #srej do
+        if #rejected >= MAX_REJECTED then
+          break
+        end
+        local item = srej[si]
+        if type(item) == "table" then
+          push_rejected(rejected, {
+            action_id = item.action_id,
+            spell_id = item.spell_id,
+            spell_name = item.spell_name,
+          }, item.reason or "spec_rejected")
+        end
+      end
+    end
+
     local end_us = now_us(adapter)
     local elapsed = end_us - start_us
     if not is_finite(elapsed) or elapsed < 0 then
@@ -582,6 +615,12 @@ function M.new()
       uncertainty = top.uncertainty,
       confidence_band = top.confidence_band,
       unknown_factors = top.unknown_factors,
+      priority_tier = top.priority_tier,
+      mistweaver_diag = top.mistweaver_diag,
+      spec_diag = top.spec_diag,
+      season_mode = top.season_mode,
+      season3_active = top.season3_active,
+      warnings = top.warnings,
       alternatives_rejected = rejected,
       encounter_overrides = encounter_overrides,
       horizon_impact = build_horizon_impact(prediction),

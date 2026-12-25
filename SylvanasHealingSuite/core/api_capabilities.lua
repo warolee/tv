@@ -9,9 +9,10 @@ local M = {}
 
 M.STATUSES = {
   "documented",
-  "verified",
-  "inferred",
+  "verified_offline",
+  "verified_live",
   "optional",
+  "inferred",
   "unavailable",
   "pending_live_validation",
 }
@@ -230,10 +231,10 @@ local CATALOG = {
 
   -- Optional Common Modules & Utility Helpers
   ["common/enums"] = {
-    status = "documented",
+    status = "verified_offline",
     category = "module",
     source = "syl_enums.lua",
-    notes = "Authoritative class_id, power_type, group_role, and buff_type tables; numeric buff_type values rely on live common/enums.",
+    notes = "Authoritative class_id, power_type, group_role, and buff_type tables verified offline against full stub source; live values still rely on runtime common/enums.",
   },
   ["common/modules/health_prediction"] = {
     status = "documented",
@@ -248,28 +249,28 @@ local CATALOG = {
     notes = "Optional runtime module for cached aura/buff/debuff queries.",
   },
   ["common/modules/combat_forecast"] = {
-    status = "documented",
+    status = "verified_offline",
     category = "module",
     source = "syl_combat_forecast.lua",
-    notes = "Optional runtime module for fight length forecasting.",
+    notes = "Optional runtime module for fight length forecasting; contract verified offline against full module source.",
   },
   ["common/utility/unit_helper"] = {
-    status = "documented",
+    status = "verified_offline",
     category = "module",
     source = "uh.lua",
-    notes = "Optional runtime module for role checks and cached ally/enemy proximity lists.",
+    notes = "Optional runtime module for role checks and cached ally/enemy proximity lists; contract verified offline against full module source.",
   },
   ["common/utility/dungeons_helper"] = {
-    status = "documented",
+    status = "verified_offline",
     category = "module",
     source = "syl_dungeons_helper.lua",
-    notes = "Optional runtime module for mythic/heroic/keystone flags and mythic scaling.",
+    notes = "Optional runtime module for mythic/heroic/keystone flags and mythic scaling; contract verified offline against full module source.",
   },
   ["common/utility/cooldown_tracker"] = {
-    status = "documented",
+    status = "verified_offline",
     category = "module",
     source = "syl_cooldown_tracker.lua",
-    notes = "Optional runtime module for defensive/kick/spell readiness checks.",
+    notes = "Optional runtime module for defensive/kick/spell readiness checks; contract verified offline against full module source.",
   },
   ["common/izi_sdk"] = {
     status = "optional",

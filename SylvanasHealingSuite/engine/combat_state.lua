@@ -135,7 +135,7 @@ end
 --- Index a unit's buffs, debuffs, or all auras into a map keyed by spell_id.
 --- If kind is "buff" or "debuff" and the primary getter succeeds with an empty
 --- table, returns an empty map directly without falling back to get_auras().
-function M.index_unit_auras(unit, now, kind, game_time_ms, out_map, out_list)
+function M.index_unit_auras(unit, now, kind, game_time_ms, out_map, out_list, local_player)
   local map = out_map
   if type(map) == "table" then
     clear_table(map)
@@ -173,22 +173,37 @@ function M.index_unit_auras(unit, now, kind, game_time_ms, out_map, out_list)
     return map
   end
 
-  M.index_aura_list(raw_list, now, k, game_time_ms, used_fallback, map, out_list)
+  M.index_aura_list(raw_list, now, k, game_time_ms, used_fallback, map, out_list, local_player)
   return map
 end
 
 local AURA_LIST_POOLS = setmetatable({}, { __mode = "k" })
+local INDEXED_AURA_MAPS = setmetatable({}, { __mode = "k" })
+
+--- Register an aura map as an indexed spell_id->aura record table (zero key overhead).
+function M.mark_indexed_aura_map(map)
+  if type(map) == "table" then
+    INDEXED_AURA_MAPS[map] = true
+  end
+  return map
+end
+
+--- Return true when `map` is maintained by CombatState as a spell_id-keyed aura map.
+function M.is_indexed_aura_map(map)
+  return type(map) == "table" and INDEXED_AURA_MAPS[map] == true
+end
 
 --- Populate `out_map` (and optional `out_list`) from an already-fetched aura array.
 --- Reuses pooled record tables keyed by `out_list` (in a weak map) to avoid GC churn
 --- while keeping `out_list` a pure numeric array.
-function M.index_aura_list(raw_list, now, kind, game_time_ms, filter_by_flag, out_map, out_list)
+function M.index_aura_list(raw_list, now, kind, game_time_ms, filter_by_flag, out_map, out_list, local_player)
   local map = out_map
   if type(map) == "table" then
     clear_table(map)
   else
     map = {}
   end
+  INDEXED_AURA_MAPS[map] = true
   local prev_list_n = 0
   if type(out_list) == "table" then
     prev_list_n = #out_list
@@ -255,12 +270,29 @@ function M.index_aura_list(raw_list, now, kind, game_time_ms, filter_by_flag, ou
           rec.expire_time = exp_sec
           rec.permanent = permanent
           rec.caster = aura.caster
+          if aura.is_mine ~= nil then
+            rec.is_mine = (aura.is_mine == true)
+          elseif aura.caster ~= nil and local_player ~= nil then
+            rec.is_mine = (aura.caster == local_player)
+          else
+            rec.is_mine = nil
+          end
           rec.type = aura.type
           rec.type_name = aura.type_name
           rec.is_debuff = is_debuff or want_debuff
           rec.raw = aura
           local existing = map[sid]
-          if existing == nil or rec.remaining > existing.remaining or (rec.permanent and not existing.permanent) then
+          local replace = false
+          if existing == nil then
+            replace = true
+          elseif rec.is_mine == true and existing.is_mine == false then
+            replace = true
+          elseif rec.is_mine == false and existing.is_mine == true then
+            replace = false
+          elseif rec.remaining > existing.remaining or (rec.permanent and not existing.permanent) then
+            replace = true
+          end
+          if replace then
             map[sid] = rec
           end
         end
@@ -507,6 +539,20 @@ function M.new(adapter)
     _fault_count = 0,
   }
 
+  local function attach_state_delegates(st)
+    if type(st) ~= "table" then return st end
+    M.mark_indexed_aura_map(st.buffs)
+    M.mark_indexed_aura_map(st.debuffs)
+    st.get_talent_cache = function(_self, key, now_override)
+      return inst:get_talent_cache(key, now_override)
+    end
+    st.set_talent_cache = function(_self, key, val, ttl_sec, now_override)
+      return inst:set_talent_cache(key, val, ttl_sec, now_override)
+    end
+    return st
+  end
+  attach_state_delegates(inst._state)
+
   local function clear_equipped_cache()
     clear_table(inst._equipped_cache)
     inst._equipped_cached_at = -1e9
@@ -702,6 +748,7 @@ function M.new(adapter)
     clear_talent_cache()
     clear_equipped_cache()
     self._state = empty_state()
+    attach_state_delegates(self._state)
     self._last_now = 0
     self._last_sample_at = nil
     self._last_player = nil

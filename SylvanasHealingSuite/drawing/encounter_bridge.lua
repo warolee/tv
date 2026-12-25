@@ -227,8 +227,9 @@ function M.build_default_library(opts)
 
   local ok_s2, s2 = pcall(require, "data/encounters_midnight_s2")
   if ok_s2 and type(s2) == "table" then
-    for i = 1, #s2 do
-      combined[#combined + 1] = s2[i]
+    local raw_s2 = s2.encounters or s2
+    for i = 1, #raw_s2 do
+      combined[#combined + 1] = raw_s2[i]
     end
   elseif not ok_s2 then
     load_errors[#load_errors + 1] = "s2 load failed: " .. tostring(s2)
@@ -237,8 +238,9 @@ function M.build_default_library(opts)
   if opts.include_s3 ~= false then
     local ok_s3, s3 = pcall(require, "data/encounters_midnight_s3_ptr")
     if ok_s3 and type(s3) == "table" then
-      for i = 1, #s3 do
-        combined[#combined + 1] = s3[i]
+      local raw_s3 = s3.encounters or s3
+      for i = 1, #raw_s3 do
+        combined[#combined + 1] = raw_s3[i]
       end
     elseif not ok_s3 then
       load_errors[#load_errors + 1] = "s3_ptr load failed: " .. tostring(s3)

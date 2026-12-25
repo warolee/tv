@@ -1362,9 +1362,12 @@ function M.render_api_diagnostics(rot, y0, runtime)
   end
 
   y = line(rot, x, y, pal.text_primary, string.format(
-    "Documented: %d | Verified: %d | Inferred: %d | Optional: %d | Unavailable: %d | Pending Live: %d",
-    counts.documented or 0, counts.verified or 0, counts.inferred or 0,
-    counts.optional or 0, counts.unavailable or 0, counts.pending_live_validation or 0))
+    "Doc: %d | Ver.Offline: %d | Ver.Live: %d | Opt: %d | Inf: %d | Unavail: %d | Pending: %d",
+    counts.documented or 0, counts.verified_offline or 0, counts.verified_live or 0,
+    counts.optional or 0, counts.inferred or 0, counts.unavailable or 0,
+    counts.pending_live_validation or 0))
+  y = line(rot, x, y, pal.text_disabled,
+    "Clock/Aura Units: ms/sec auto-normalized (pending live check) | Live Verification: 0 (offline mocks never count as live)")
 
   -- Live degraded capabilities
   local rec = get_rec(runtime)
