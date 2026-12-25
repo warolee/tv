@@ -317,6 +317,13 @@ function M.new(adapter)
     _buff_type_adapter = nil,
     _seen_keys = {},
     _hash_parts = {},
+    _prev_keys = {},
+    _prev_subs = {},
+    _prev_count = -1,
+    _supp_units = {},
+    _supp_cached_at = nil,
+    _supp_adapter = nil,
+    _last_raw_allies_n = -1,
     _last_now = 0,
     _prev_hash = nil,
     _fault_count = 0,
@@ -365,6 +372,13 @@ function M.new(adapter)
     self._spec_sets_key = nil
     self._spec_sets_s3 = nil
     self._spec_sets_cached_at = nil
+    clear_array(self._prev_keys)
+    clear_array(self._prev_subs)
+    self._prev_count = -1
+    clear_array(self._supp_units)
+    self._supp_cached_at = nil
+    self._supp_adapter = nil
+    self._last_raw_allies_n = -1
     self._last_now = 0
     self._prev_hash = nil
     self._fault_count = 0
@@ -501,18 +515,43 @@ function M.new(adapter)
         end
       end
     end
+    local raw_allies_n = (type(raw_allies) == "table") and #raw_allies or 0
     if type(a.get_all_objects) == "function" and merged_n < max_group then
-      local ok_ao, objs = pcall(a.get_all_objects, a)
-      if ok_ao and type(objs) == "table" then
-        for i = 1, #objs do
-          local u = objs[i]
-          if u ~= nil and not seen_units[u] and Util.safe_method(u, "is_valid", false) == true then
-            local is_party = (u == me) or (Util.safe_method(u, "is_party_member", false) == true)
-            if is_party and Util.safe_method(u, "is_player", false) == true then
-              seen_units[u] = true
-              merged_n = merged_n + 1
-              merged_allies[merged_n] = u
+      local need_supp = (self._supp_adapter ~= a)
+        or (self._supp_cached_at == nil)
+        or (now < self._supp_cached_at)
+        or ((now - self._supp_cached_at) >= 0.25)
+        or (raw_allies_n ~= self._last_raw_allies_n)
+      local supp_units = self._supp_units
+      if need_supp then
+        clear_array(supp_units)
+        local sn = 0
+        local ok_ao, objs = pcall(a.get_all_objects, a)
+        if ok_ao and type(objs) == "table" then
+          for i = 1, #objs do
+            local u = objs[i]
+            if u ~= nil and not seen_units[u] and Util.safe_method(u, "is_valid", false) == true then
+              local is_party = (u == me) or (Util.safe_method(u, "is_party_member", false) == true)
+              if is_party and Util.safe_method(u, "is_player", false) == true then
+                seen_units[u] = true
+                sn = sn + 1
+                supp_units[sn] = u
+                merged_n = merged_n + 1
+                merged_allies[merged_n] = u
+              end
             end
+          end
+        end
+        self._supp_adapter = a
+        self._supp_cached_at = now
+        self._last_raw_allies_n = raw_allies_n
+      else
+        for i = 1, #supp_units do
+          local u = supp_units[i]
+          if u ~= nil and not seen_units[u] then
+            seen_units[u] = true
+            merged_n = merged_n + 1
+            merged_allies[merged_n] = u
           end
         end
       end
@@ -860,6 +899,7 @@ function M.new(adapter)
       m.dead = is_dead
       m.ghost = is_ghost
       m.feigning = is_feigning
+      m.alive = (not is_dead) and (not is_ghost) and (not is_feigning) and (connected ~= false)
       m.is_visible = is_vis
       m.connected = connected
       m.connection_source = conn_source
@@ -912,9 +952,16 @@ function M.new(adapter)
         end
       end
 
-      self._hash_parts[count] = key .. ":" .. tostring(subgroup)
+      if count > self._prev_count or self._prev_keys[count] ~= key or self._prev_subs[count] ~= subgroup then
+        self._membership_dirty = true
+      end
+      self._cur_keys_tmp = self._cur_keys_tmp or {}
+      self._cur_subs_tmp = self._cur_subs_tmp or {}
+      self._cur_keys_tmp[count] = key
+      self._cur_subs_tmp[count] = subgroup
     end
 
+    self._membership_dirty = false
     for i = 1, #raw_allies do
       if count >= max_group then
         break
@@ -935,16 +982,32 @@ function M.new(adapter)
       end
     end
 
-    -- Deterministic membership hash (sorted key:subgroup pairs; trim tail on group shrink)
-    for hi = #self._hash_parts, count + 1, -1 do
-      self._hash_parts[hi] = nil
+    -- Deterministic membership hash (skip sort/concat/hash when keys & subgroups unchanged)
+    local h = self._prev_hash or 0
+    local changed = false
+    if self._membership_dirty or count ~= self._prev_count or self._prev_hash == nil then
+      for i = 1, count do
+        local k_i = self._cur_keys_tmp[i]
+        local s_i = self._cur_subs_tmp[i]
+        self._prev_keys[i] = k_i
+        self._prev_subs[i] = s_i
+        self._hash_parts[i] = k_i .. ":" .. tostring(s_i)
+      end
+      for i = self._prev_count, count + 1, -1 do
+        self._prev_keys[i] = nil
+        self._prev_subs[i] = nil
+      end
+      self._prev_count = count
+      for hi = #self._hash_parts, count + 1, -1 do
+        self._hash_parts[hi] = nil
+      end
+      if count > 1 then
+        table.sort(self._hash_parts)
+      end
+      h = hash_membership(self._hash_parts, count)
+      changed = (self._prev_hash ~= nil and h ~= self._prev_hash)
+      self._prev_hash = h
     end
-    if count > 1 then
-      table.sort(self._hash_parts)
-    end
-    local h = hash_membership(self._hash_parts, count)
-    local changed = (self._prev_hash ~= nil and h ~= self._prev_hash)
-    self._prev_hash = h
 
     -- Aggregate source provenance honestly
     local sub_src_all = "virtual_index"

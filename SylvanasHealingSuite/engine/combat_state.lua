@@ -198,16 +198,25 @@ end
 --- while keeping `out_list` a pure numeric array.
 function M.index_aura_list(raw_list, now, kind, game_time_ms, filter_by_flag, out_map, out_list, local_player)
   local map = out_map
-  if type(map) == "table" then
-    clear_table(map)
-  else
-    map = {}
-  end
-  INDEXED_AURA_MAPS[map] = true
   local prev_list_n = 0
   if type(out_list) == "table" then
     prev_list_n = #out_list
   end
+  if type(map) == "table" then
+    if out_list ~= nil and INDEXED_AURA_MAPS[map] then
+      for i = 1, prev_list_n do
+        local old_rec = out_list[i]
+        if old_rec ~= nil and old_rec.spell_id ~= nil then
+          map[old_rec.spell_id] = nil
+        end
+      end
+    else
+      clear_table(map)
+    end
+  else
+    map = {}
+  end
+  INDEXED_AURA_MAPS[map] = true
   if type(raw_list) ~= "table" then
     if out_list ~= nil then
       for i = prev_list_n, 1, -1 do

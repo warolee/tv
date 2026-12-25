@@ -714,6 +714,35 @@ function M.new_ring_buffer(capacity)
     return out
   end
 
+  --- O(1) zero-allocation chronological element access (1 = oldest, count = newest).
+  function buf:at(idx)
+    local cnt = self._count
+    if idx < 1 or idx > cnt then
+      return nil
+    end
+    if cnt < self._cap then
+      return self._items[idx]
+    end
+    local pos = self._head + idx
+    if pos > self._cap then
+      pos = pos - self._cap
+    end
+    return self._items[pos]
+  end
+
+  --- Advance head and return existing slot table (if any) so callers can reuse records.
+  function buf:advance_slot()
+    self._head = (self._head % self._cap) + 1
+    if self._count < self._cap then
+      self._count = self._count + 1
+    end
+    return self._head, self._items[self._head]
+  end
+
+  function buf:set_slot(pos, item)
+    self._items[pos] = item
+  end
+
   function buf:latest()
     if self._count == 0 then return nil end
     return self._items[self._head]

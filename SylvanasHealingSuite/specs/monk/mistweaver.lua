@@ -16,6 +16,7 @@
 local Spells = require("specs/monk/spells_mistweaver")
 local Season3 = require("specs/monk/season3_compat")
 local Talents = require("specs/monk/talents_mistweaver")
+local CombatState = require("engine/combat_state")
 
 local M = {}
 
@@ -156,26 +157,53 @@ local function safe_call1(obj, method, arg, fallback)
   return fallback
 end
 
+local _SPEC_CFG_SCRATCH = {}
+local _PROFILE_CFG_SCRATCH = {}
+local _DEFAULT_MPLUS_PROFILE = {
+  emergencyHpPct = 38,
+  tankHpPct = 55,
+  groupDeficitPct = 28,
+  hotTargetCount = 4,
+  manaReservePct = 20,
+  meleeUptimeTarget = 0.65,
+}
+local _DEFAULT_RAID_PROFILE = {
+  emergencyHpPct = 32,
+  tankHpPct = 48,
+  groupDeficitPct = 32,
+  hotTargetCount = 8,
+  manaReservePct = 25,
+  meleeUptimeTarget = 0.55,
+}
+
 local function get_spec_cfg(cfg)
-  local out = {}
-  for k, v in pairs(M.config_defaults) do
-    out[k] = v
-  end
+  local src = nil
   if type(cfg) == "table" then
-    local src = nil
     if type(cfg.specs) == "table" and type(cfg.specs.monk_mistweaver) == "table" then
       src = cfg.specs.monk_mistweaver
     elseif cfg.tierSetOverride ~= nil or cfg.manaTeaStackThreshold ~= nil then
       src = cfg
     end
-    if type(src) == "table" then
-      for k, v in pairs(src) do
-        if v ~= nil then
-          out[k] = v
-        end
-      end
-    end
   end
+  if src == nil then
+    return M.config_defaults
+  end
+  local out = _SPEC_CFG_SCRATCH
+  local def = M.config_defaults
+  if src.enabled ~= nil then out.enabled = src.enabled else out.enabled = def.enabled end
+  if src.tierSetOverride ~= nil then out.tierSetOverride = src.tierSetOverride else out.tierSetOverride = def.tierSetOverride end
+  if src.preferApexlessInMPlus ~= nil then out.preferApexlessInMPlus = src.preferApexlessInMPlus else out.preferApexlessInMPlus = def.preferApexlessInMPlus end
+  if src.vitalExpenditureAlert ~= nil then out.vitalExpenditureAlert = src.vitalExpenditureAlert else out.vitalExpenditureAlert = def.vitalExpenditureAlert end
+  if src.renewingMistTargetMPlus ~= nil then out.renewingMistTargetMPlus = src.renewingMistTargetMPlus else out.renewingMistTargetMPlus = def.renewingMistTargetMPlus end
+  if src.renewingMistTargetRaid ~= nil then out.renewingMistTargetRaid = src.renewingMistTargetRaid else out.renewingMistTargetRaid = def.renewingMistTargetRaid end
+  if src.manaTeaStackThreshold ~= nil then out.manaTeaStackThreshold = src.manaTeaStackThreshold else out.manaTeaStackThreshold = def.manaTeaStackThreshold end
+  if src.sheilunCloudThreshold ~= nil then out.sheilunCloudThreshold = src.sheilunCloudThreshold else out.sheilunCloudThreshold = def.sheilunCloudThreshold end
+  if src.lifeCocoonEmergencyPct ~= nil then out.lifeCocoonEmergencyPct = src.lifeCocoonEmergencyPct else out.lifeCocoonEmergencyPct = def.lifeCocoonEmergencyPct end
+  if src.revivalRaidDeficitPct ~= nil then out.revivalRaidDeficitPct = src.revivalRaidDeficitPct else out.revivalRaidDeficitPct = def.revivalRaidDeficitPct end
+  if src.revivalInjuredCount ~= nil then out.revivalInjuredCount = src.revivalInjuredCount else out.revivalInjuredCount = def.revivalInjuredCount end
+  if src.detoxPriority ~= nil then out.detoxPriority = src.detoxPriority else out.detoxPriority = def.detoxPriority end
+  if src.fistweavingEnabled ~= nil then out.fistweavingEnabled = src.fistweavingEnabled else out.fistweavingEnabled = def.fistweavingEnabled end
+  if src.coeffOverrides ~= nil then out.coeffOverrides = src.coeffOverrides else out.coeffOverrides = def.coeffOverrides end
   return out
 end
 
@@ -186,36 +214,26 @@ local function get_profile_cfg(cfg, ctx)
   elseif type(cfg) == "table" and (cfg.activeProfile == "mythic_plus" or cfg.activeProfile == "raid") then
     active = cfg.activeProfile
   end
-  local p = {
-    emergencyHpPct = 38,
-    tankHpPct = 55,
-    groupDeficitPct = 28,
-    hotTargetCount = 4,
-    manaReservePct = 20,
-    meleeUptimeTarget = 0.65,
-  }
-  if active == "raid" then
-    p.emergencyHpPct = 32
-    p.tankHpPct = 48
-    p.groupDeficitPct = 32
-    p.hotTargetCount = 8
-    p.manaReservePct = 25
-    p.meleeUptimeTarget = 0.55
+  local base = (active == "raid") and _DEFAULT_RAID_PROFILE or _DEFAULT_MPLUS_PROFILE
+  local cfg_prof = (type(cfg) == "table" and type(cfg.profiles) == "table" and type(cfg.profiles[active]) == "table")
+    and cfg.profiles[active] or nil
+  local ctx_prof = (type(ctx) == "table" and type(ctx.profile) == "table") and ctx.profile or nil
+  if cfg_prof == nil and ctx_prof == nil then
+    return base, active
   end
-  if type(cfg) == "table" and type(cfg.profiles) == "table" and type(cfg.profiles[active]) == "table" then
-    for k, v in pairs(cfg.profiles[active]) do
-      if v ~= nil then
-        p[k] = v
-      end
-    end
-  end
-  if type(ctx) == "table" and type(ctx.profile) == "table" then
-    for k, v in pairs(ctx.profile) do
-      if v ~= nil then
-        p[k] = v
-      end
-    end
-  end
+  local p = _PROFILE_CFG_SCRATCH
+  p.emergencyHpPct = (ctx_prof and ctx_prof.emergencyHpPct ~= nil) and ctx_prof.emergencyHpPct
+    or (cfg_prof and cfg_prof.emergencyHpPct ~= nil) and cfg_prof.emergencyHpPct or base.emergencyHpPct
+  p.tankHpPct = (ctx_prof and ctx_prof.tankHpPct ~= nil) and ctx_prof.tankHpPct
+    or (cfg_prof and cfg_prof.tankHpPct ~= nil) and cfg_prof.tankHpPct or base.tankHpPct
+  p.groupDeficitPct = (ctx_prof and ctx_prof.groupDeficitPct ~= nil) and ctx_prof.groupDeficitPct
+    or (cfg_prof and cfg_prof.groupDeficitPct ~= nil) and cfg_prof.groupDeficitPct or base.groupDeficitPct
+  p.hotTargetCount = (ctx_prof and ctx_prof.hotTargetCount ~= nil) and ctx_prof.hotTargetCount
+    or (cfg_prof and cfg_prof.hotTargetCount ~= nil) and cfg_prof.hotTargetCount or base.hotTargetCount
+  p.manaReservePct = (ctx_prof and ctx_prof.manaReservePct ~= nil) and ctx_prof.manaReservePct
+    or (cfg_prof and cfg_prof.manaReservePct ~= nil) and cfg_prof.manaReservePct or base.manaReservePct
+  p.meleeUptimeTarget = (ctx_prof and ctx_prof.meleeUptimeTarget ~= nil) and ctx_prof.meleeUptimeTarget
+    or (cfg_prof and cfg_prof.meleeUptimeTarget ~= nil) and cfg_prof.meleeUptimeTarget or base.meleeUptimeTarget
   return p, active
 end
 
@@ -270,11 +288,37 @@ function M.validate_config(spec_cfg)
   return true, nil
 end
 
+local _CACHED_COEFFS_S2, _CACHED_META_S2 = nil, nil
+local _CACHED_COEFFS_S3, _CACHED_META_S3 = nil, nil
+
+local function has_coeff_overrides(cfg)
+  if type(cfg) ~= "table" then return false end
+  local sc = (type(cfg.specs) == "table" and type(cfg.specs.monk_mistweaver) == "table") and cfg.specs.monk_mistweaver or nil
+  local ov = sc and sc.coeffOverrides or cfg.coeffOverrides
+  return type(ov) == "table" and next(ov) ~= nil
+end
+
 --- Resolve effective coefficients in strict priority order:
 ---   1. Season 2 Live defaults (spells_mistweaver.lua)
 ---   2. Season 3 PTR overlay (season3_compat.lua) — ONLY if Season 3 active
 ---   3. User coeffOverrides (cfg.specs.monk_mistweaver.coeffOverrides) — always wins
 function M.resolve_effective_coefficients(cfg)
+  local s3_active = Season3.is_active(cfg)
+  if not has_coeff_overrides(cfg) then
+    if s3_active then
+      if _CACHED_COEFFS_S3 == nil then
+        local base = Spells.copy_default_coefficients()
+        _CACHED_COEFFS_S3, _CACHED_META_S3 = Season3.apply_coefficients(base, cfg)
+      end
+      return _CACHED_COEFFS_S3, "season3_ptr", _CACHED_META_S3
+    else
+      if _CACHED_COEFFS_S2 == nil then
+        local base = Spells.copy_default_coefficients()
+        _CACHED_COEFFS_S2, _CACHED_META_S2 = Season3.apply_coefficients(base, cfg)
+      end
+      return _CACHED_COEFFS_S2, "season2_live", _CACHED_META_S2
+    end
+  end
   local base = Spells.copy_default_coefficients()
   local s3_coeffs, s3_meta = Season3.apply_coefficients(base, cfg)
   local final_coeffs, has_override = Spells.apply_coeff_overrides(s3_coeffs, cfg)
@@ -352,10 +396,24 @@ local function find_aura(list, id_or_list, now)
     return nil, 0, 0
   end
   local kind = type(id_or_list)
+  local is_indexed = CombatState.is_indexed_aura_map(list)
   if kind == "number" then
     local direct = list[id_or_list]
     if type(direct) == "table" and aura_id_of(direct) == id_or_list then
       return direct, aura_remaining_of(direct, now), aura_stacks_of(direct)
+    end
+    if is_indexed then
+      return nil, 0, 0
+    end
+    local n = #list
+    if n > 0 then
+      for i = 1, n do
+        local a = list[i]
+        if aura_id_of(a) == id_or_list then
+          return a, aura_remaining_of(a, now), aura_stacks_of(a)
+        end
+      end
+      return nil, 0, 0
     end
     for _, a in pairs(list) do
       if aura_id_of(a) == id_or_list then
@@ -376,6 +434,24 @@ local function find_aura(list, id_or_list, now)
           return direct, aura_remaining_of(direct, now), aura_stacks_of(direct)
         end
       end
+    end
+    if is_indexed then
+      return nil, 0, 0
+    end
+    local n = #list
+    if n > 0 then
+      for j = 1, n do
+        local a = list[j]
+        local sid = aura_id_of(a)
+        if sid ~= nil then
+          for i = 1, id_n do
+            if id_or_list[i] == sid then
+              return a, aura_remaining_of(a, now), aura_stacks_of(a)
+            end
+          end
+        end
+      end
+      return nil, 0, 0
     end
     for _, a in pairs(list) do
       local sid = aura_id_of(a)

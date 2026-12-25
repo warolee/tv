@@ -77,6 +77,8 @@ function M.new()
     self._last_in_combat = false
     self._pull_start_mana = nil
     self._pull_start_at = nil
+    self._cached_horizons = nil
+    self._cached_raw_horizons = nil
     self._result = nil
   end
 
@@ -129,44 +131,54 @@ function M.new()
     local prof = (type(cfg) == "table" and type(cfg.profiles) == "table" and cfg.profiles[profile_name]) or nil
     local reserve_pct = Util.clamp(Util.safe_num(prof and prof.manaReservePct, 20), 0, 100)
 
-    -- Record sample (skip duplicate exact timestamp unless first)
+    -- Record sample reusing ring slot tables (zero alloc once ring warms up)
     local latest = self._samples:latest()
     if latest == nil or now > latest.t then
-      self._samples:push({ t = now, mana = mana, max_mana = max_mana, pct = mana_pct })
+      local pos, slot = self._samples:advance_slot()
+      if slot == nil then
+        slot = { t = now, mana = mana, max_mana = max_mana, pct = mana_pct }
+        self._samples:set_slot(pos, slot)
+      else
+        slot.t = now
+        slot.mana = mana
+        slot.max_mana = max_mana
+        slot.pct = mana_pct
+      end
     elseif now == latest.t then
       latest.mana = mana
       latest.max_mana = max_mana
       latest.pct = mana_pct
     end
 
-    -- Collect in-window samples
-    local all = self._samples:to_array()
+    -- Walk backward directly inside RingBuffer (zero to_array() / zero win = {} allocation)
+    local samples = self._samples
+    local total_n = samples:count()
     local cutoff = now - mana_window
-    local win = {}
-    for i = 1, #all do
-      local s = all[i]
-      if s.t >= cutoff then
-        win[#win + 1] = s
+    local start_idx = total_n + 1
+    for i = total_n, 1, -1 do
+      if samples:at(i).t >= cutoff then
+        start_idx = i
+      else
+        break
       end
     end
 
-    local n = #win
+    local n = (total_n >= start_idx) and (total_n - start_idx + 1) or 0
     local raw_mana_per_sec = 0
     local raw_pct_per_sec = 0
     local span_sec = 0
     local rate_variance = 0
 
     if n >= MIN_SAMPLES_FOR_RATE then
-      local first = win[1]
-      local last = win[n]
+      local first = samples:at(start_idx)
+      local last = samples:at(total_n)
       span_sec = last.t - first.t
       if span_sec > 0.001 then
         raw_mana_per_sec = (first.mana - last.mana) / span_sec
         raw_pct_per_sec = (first.pct - last.pct) / span_sec
-        -- Estimate variance between first-half and second-half burn rates
         if n >= 4 then
-          local mid = math.floor(n / 2)
-          local m_pt = win[mid]
+          local mid_offset = math.floor(n / 2)
+          local m_pt = samples:at(start_idx + mid_offset - 1)
           local dt1 = m_pt.t - first.t
           local dt2 = last.t - m_pt.t
           if dt1 > 0.05 and dt2 > 0.05 then
@@ -238,7 +250,6 @@ function M.new()
       end
     end
 
-    -- Apply cost discount & multiplier ONLY to positive burn (spending)
     local net_mana_per_sec = raw_mana_per_sec
     local net_pct_per_sec = raw_pct_per_sec
     if raw_mana_per_sec > 0 then
@@ -246,7 +257,6 @@ function M.new()
       net_pct_per_sec = raw_pct_per_sec * (1 - cost_discount) * burn_mult
     end
 
-    -- Expected remaining encounter duration
     local enc_rem = Util.safe_num(expected_remaining_sec, nil)
     local has_enc_rem = (enc_rem ~= nil and enc_rem > 0)
     if not has_enc_rem then
@@ -257,7 +267,6 @@ function M.new()
       end
     end
 
-    -- Time to OOM (available pool includes verified spec regen potential)
     local available_mana = mana + regen_mana
     local sufficient_samples = (n >= MIN_SAMPLES_FOR_SUSTAIN and span_sec >= MIN_SPAN_FOR_SUSTAIN)
     local time_to_oom_sec = nil
@@ -271,61 +280,78 @@ function M.new()
       end
     end
 
-    -- Uncertainty calculation
-    local unknown_factors = {}
+    local unknown_factors = self._unknown_pool
+    if unknown_factors == nil then
+      unknown_factors = {}
+      self._unknown_pool = unknown_factors
+    else
+      for i = #unknown_factors, 1, -1 do unknown_factors[i] = nil end
+    end
+    local unk_n = 0
     local window_cov = Util.clamp(span_sec / mana_window, 0, 1)
     local uncertainty
     if n < MIN_SAMPLES_FOR_RATE or span_sec <= 0.001 then
       uncertainty = 0.95
-      unknown_factors[#unknown_factors + 1] = "insufficient_mana_samples"
+      unk_n = unk_n + 1; unknown_factors[unk_n] = "insufficient_mana_samples"
     else
       uncertainty = 0.15 + 0.45 * (1 - window_cov) + math.min(0.25, rate_variance * 0.08)
       if not sufficient_samples then
         uncertainty = math.max(uncertainty, 0.70)
-        unknown_factors[#unknown_factors + 1] = "short_mana_window"
+        unk_n = unk_n + 1; unknown_factors[unk_n] = "short_mana_window"
       end
     end
     if not has_enc_rem then
       uncertainty = uncertainty + 0.10
-      unknown_factors[#unknown_factors + 1] = "estimated_encounter_duration"
+      unk_n = unk_n + 1; unknown_factors[unk_n] = "estimated_encounter_duration"
     end
     uncertainty = Util.clamp(uncertainty, 0.05, 0.98)
 
-    -- Projections across configured horizons {1, 3, 5, 10, 30}s
-    local horizons = normalize_horizons(cfg)
-    local projections = {}
-    local oom_within = {}
+    local horizons = self._cached_horizons
+    local raw_h = pred_cfg and pred_cfg.horizons or nil
+    if horizons == nil or self._cached_raw_horizons ~= raw_h then
+      horizons = normalize_horizons(cfg)
+      self._cached_horizons = horizons
+      self._cached_raw_horizons = raw_h
+    end
+
+    local projections = self._projections_pool
+    if projections == nil then
+      projections = {}
+      self._projections_pool = projections
+    end
+    local oom_within = self._oom_pool
+    if oom_within == nil then
+      oom_within = {}
+      self._oom_pool = oom_within
+    end
+    local max_ref = (max_mana > 0) and max_mana or 1
+    local raw_cap = (max_mana > 0) and max_mana or mana
     for i = 1, #horizons do
       local h = horizons[i]
       local proj_mana = available_mana - (net_mana_per_sec * h)
-      local max_ref = (max_mana > 0) and max_mana or 1
-      local proj_pct
-      if max_mana > 0 then
-        proj_pct = Util.clamp((proj_mana / max_ref) * 100, 0, 100)
-      else
-        proj_pct = 0
-      end
-      local raw_proj_mana = Util.clamp(mana - (net_mana_per_sec * h), 0, (max_mana > 0) and max_mana or mana)
+      local proj_pct = (max_mana > 0) and Util.clamp((proj_mana / max_ref) * 100, 0, 100) or 0
+      local raw_proj_mana = Util.clamp(mana - (net_mana_per_sec * h), 0, raw_cap)
       local raw_proj_pct = (max_mana > 0) and Util.clamp((raw_proj_mana / max_ref) * 100, 0, 100) or 0
       local will_oom = (time_to_oom_sec ~= nil and time_to_oom_sec <= h)
       oom_within[h] = will_oom
-      projections[h] = {
-        horizon_sec = h,
-        projected_mana = raw_proj_mana,
-        projected_mana_pct = raw_proj_pct,
-        projected_with_regen_pct = proj_pct,
-        will_oom = will_oom,
-        time_to_oom_sec = time_to_oom_sec,
-      }
+      local p = projections[h]
+      if p == nil then
+        p = {}
+        projections[h] = p
+      end
+      p.horizon_sec = h
+      p.projected_mana = raw_proj_mana
+      p.projected_mana_pct = raw_proj_pct
+      p.projected_with_regen_pct = proj_pct
+      p.will_oom = will_oom
+      p.time_to_oom_sec = time_to_oom_sec
     end
 
     local end_mana = available_mana - (net_mana_per_sec * enc_rem)
     local projected_end_pct = (max_mana > 0) and Util.clamp((end_mana / max_mana) * 100, 0, 100) or 0
 
     local sustainable
-    if not sufficient_samples then
-      sustainable = "unknown"
-    elseif max_mana <= 0 then
+    if not sufficient_samples or max_mana <= 0 then
       sustainable = "unknown"
     elseif is_regenerating or projected_end_pct >= reserve_pct then
       sustainable = true
@@ -333,41 +359,43 @@ function M.new()
       sustainable = false
     end
 
-    local res = {
-      mana = mana,
-      max_mana = max_mana,
-      mana_pct = mana_pct,
-      raw_mana_per_sec = raw_mana_per_sec,
-      raw_pct_per_sec = raw_pct_per_sec,
-      mana_per_sec = net_mana_per_sec,
-      net_mana_per_sec = net_mana_per_sec,
-      pct_per_sec = net_pct_per_sec,
-      net_pct_per_sec = net_pct_per_sec,
-      regen_potential_mana = regen_mana,
-      regen_potential_pct = regen_pct,
-      regen_potential_label = regen_label,
-      cost_discount = cost_discount,
-      burn_multiplier = burn_mult,
-      reserve_pct = reserve_pct,
-      below_reserve = (mana_pct <= reserve_pct),
-      is_regenerating = is_regenerating,
-      time_to_oom_sec = time_to_oom_sec,
-      encounter_remaining_sec = enc_rem,
-      encounter_duration_estimated = (not has_enc_rem),
-      projected_end_mana_pct = projected_end_pct,
-      sustainable = sustainable,
-      sample_count = n,
-      window_sec = mana_window,
-      window_span_sec = span_sec,
-      window_coverage = window_cov,
-      mana_burn_uncertainty = uncertainty,
-      confidence = Util.round(1.0 - uncertainty, 4),
-      unknown_factors = unknown_factors,
-      projections = projections,
-      oom_within_horizon = oom_within,
-      updated_at = now,
-    }
-    self._result = res
+    local res = self._result
+    if res == nil then
+      res = {}
+      self._result = res
+    end
+    res.mana = mana
+    res.max_mana = max_mana
+    res.mana_pct = mana_pct
+    res.raw_mana_per_sec = raw_mana_per_sec
+    res.raw_pct_per_sec = raw_pct_per_sec
+    res.mana_per_sec = net_mana_per_sec
+    res.net_mana_per_sec = net_mana_per_sec
+    res.pct_per_sec = net_pct_per_sec
+    res.net_pct_per_sec = net_pct_per_sec
+    res.regen_potential_mana = regen_mana
+    res.regen_potential_pct = regen_pct
+    res.regen_potential_label = regen_label
+    res.cost_discount = cost_discount
+    res.burn_multiplier = burn_mult
+    res.reserve_pct = reserve_pct
+    res.below_reserve = (mana_pct <= reserve_pct)
+    res.is_regenerating = is_regenerating
+    res.time_to_oom_sec = time_to_oom_sec
+    res.encounter_remaining_sec = enc_rem
+    res.encounter_duration_estimated = (not has_enc_rem)
+    res.projected_end_mana_pct = projected_end_pct
+    res.sustainable = sustainable
+    res.sample_count = n
+    res.window_sec = mana_window
+    res.window_span_sec = span_sec
+    res.window_coverage = window_cov
+    res.mana_burn_uncertainty = uncertainty
+    res.confidence = Util.round(1.0 - uncertainty, 4)
+    res.unknown_factors = unknown_factors
+    res.projections = projections
+    res.oom_within_horizon = oom_within
+    res.updated_at = now
     return res
   end
 

@@ -134,6 +134,52 @@ end
 local WATCHED_CACHE_TTL_SEC = 2.0
 local LEARNED_CACHE_TTL_SEC = 5.0
 
+local function batch_read_watched(adapter, watched, w_n, learned_cache, name_cache,
+    has_spell_fn, is_learned_fn, get_cd_fn, get_ch_fn, get_nm_fn,
+    learn_s, cds_s, ch1_s, ch2_s, name_s)
+  for i = 1, w_n do
+    local w = watched[i]
+    local sid = w.spell_id
+    local cached_l = learned_cache[sid]
+    if cached_l ~= nil then
+      learn_s[i] = cached_l
+    else
+      local lv = false
+      if has_spell_fn ~= nil then
+        lv = (has_spell_fn(adapter, sid) == true)
+      elseif is_learned_fn ~= nil then
+        lv = (is_learned_fn(adapter, sid) == true)
+      end
+      learn_s[i] = lv
+    end
+    if get_cd_fn ~= nil then
+      cds_s[i] = get_cd_fn(adapter, sid)
+    else
+      cds_s[i] = nil
+    end
+    if get_ch_fn ~= nil then
+      local c1, c2 = get_ch_fn(adapter, sid)
+      ch1_s[i] = c1
+      ch2_s[i] = c2
+    else
+      ch1_s[i] = nil
+      ch2_s[i] = nil
+    end
+    if w.name == "" then
+      local cached_n = name_cache[sid]
+      if cached_n ~= nil then
+        name_s[i] = cached_n
+      elseif get_nm_fn ~= nil then
+        name_s[i] = get_nm_fn(adapter, sid)
+      else
+        name_s[i] = ""
+      end
+    else
+      name_s[i] = w.name
+    end
+  end
+end
+
 function M.new()
   local inst = {
     _stats = {},
@@ -233,15 +279,67 @@ function M.new()
       self._learned_cached_at = now
     end
 
-    local entries = {}
-    local by_id = {}
+    local w_n = #watched
+    local cds_s = self._cds_scratch
+    local ch1_s = self._ch1_scratch
+    local ch2_s = self._ch2_scratch
+    local learn_s = self._learn_scratch
+    local name_s = self._name_scratch
+    local entry_pool = self._entry_pool
+    local entries = self._entries_pool
+    local by_id = self._by_id_pool
+    if cds_s == nil then
+      cds_s = {}; self._cds_scratch = cds_s
+      ch1_s = {}; self._ch1_scratch = ch1_s
+      ch2_s = {}; self._ch2_scratch = ch2_s
+      learn_s = {}; self._learn_scratch = learn_s
+      name_s = {}; self._name_scratch = name_s
+      entry_pool = {}; self._entry_pool = entry_pool
+      entries = {}; self._entries_pool = entries
+      by_id = {}; self._by_id_pool = by_id
+    end
+    for i = 1, #entries do
+      local old_e = entries[i]
+      if old_e ~= nil and old_e.spell_id ~= nil then
+        by_id[old_e.spell_id] = nil
+      end
+    end
+    local prev_entries_n = #entries
+
+    local learned_cache = self._learned_cache
+    local name_cache = self._name_cache
+    local batch_ok = false
+    if adapter ~= nil then
+      local has_spell_fn = (type(adapter.has_spell) == "function") and adapter.has_spell or nil
+      local is_learned_fn = (has_spell_fn == nil and type(adapter.is_spell_learned) == "function") and adapter.is_spell_learned or nil
+      local get_cd_fn = (type(adapter.get_spell_cooldown) == "function") and adapter.get_spell_cooldown or nil
+      local get_ch_fn = (type(adapter.get_spell_charges) == "function") and adapter.get_spell_charges or nil
+      local get_nm_fn = (type(adapter.get_spell_name) == "function") and adapter.get_spell_name or nil
+      local ok_b = pcall(batch_read_watched, adapter, watched, w_n, learned_cache, name_cache,
+        has_spell_fn, is_learned_fn, get_cd_fn, get_ch_fn, get_nm_fn,
+        learn_s, cds_s, ch1_s, ch2_s, name_s)
+      batch_ok = ok_b
+      if ok_b then
+        for i = 1, w_n do
+          local w = watched[i]
+          local sid = w.spell_id
+          if learned_cache[sid] == nil then
+            learned_cache[sid] = learn_s[i]
+          end
+          if w.name == "" and name_cache[sid] == nil and type(name_s[i]) == "string" and name_s[i] ~= "" then
+            name_cache[sid] = name_s[i]
+          end
+        end
+      end
+    end
+
     local available_count = 0
     local sum_util = 0
     local total_drift = 0
     local learned_count = 0
     local next_major_ready = nil
 
-    for i = 1, #watched do
+    for i = 1, w_n do
       local w = watched[i]
       local sid = w.spell_id
       local learned = false
@@ -251,45 +349,67 @@ function M.new()
       local sname = w.name
 
       if adapter ~= nil then
-        local cached_l = self._learned_cache[sid]
-        if cached_l ~= nil then
-          learned = cached_l
-        else
-          if type(adapter.has_spell) == "function" then
-            local ok_l, res_l = pcall(adapter.has_spell, adapter, sid)
-            learned = (ok_l and res_l == true)
-          elseif type(adapter.is_spell_learned) == "function" then
-            local ok_l, res_l = pcall(adapter.is_spell_learned, adapter, sid)
-            learned = (ok_l and res_l == true)
+        if batch_ok then
+          learned = (learn_s[i] == true)
+          if cds_s[i] ~= nil then
+            rem_cd = math.max(0, Util.safe_num(cds_s[i], 0))
           end
-          self._learned_cache[sid] = learned
-        end
-        if type(adapter.get_spell_cooldown) == "function" then
-          local ok_c, cd = pcall(adapter.get_spell_cooldown, adapter, sid)
-          if ok_c then rem_cd = math.max(0, Util.safe_num(cd, 0)) end
-        end
-        if type(adapter.get_spell_charges) == "function" then
-          local ok_ch, c1, c2 = pcall(adapter.get_spell_charges, adapter, sid)
-          if ok_ch then
-            cur_charges = math.max(0, Util.safe_num(c1, 0))
-            max_charges = math.max(1, Util.safe_num(c2, 1))
+          if type(adapter.get_spell_charges) == "function" then
+            if ch1_s[i] ~= nil then
+              cur_charges = math.max(0, Util.safe_num(ch1_s[i], 0))
+              max_charges = math.max(1, Util.safe_num(ch2_s[i], 1))
+            else
+              cur_charges = (rem_cd <= 0.1) and 1 or 0
+              max_charges = 1
+            end
           else
             cur_charges = (rem_cd <= 0.1) and 1 or 0
             max_charges = 1
           end
+          if sname == "" and type(name_s[i]) == "string" and name_s[i] ~= "" then
+            sname = name_s[i]
+          end
         else
-          cur_charges = (rem_cd <= 0.1) and 1 or 0
-          max_charges = 1
-        end
-        if sname == "" then
-          local cached_n = self._name_cache[sid]
-          if cached_n ~= nil then
-            sname = cached_n
-          elseif type(adapter.get_spell_name) == "function" then
-            local ok_sn, sn = pcall(adapter.get_spell_name, adapter, sid)
-            if ok_sn and type(sn) == "string" and sn ~= "" then
-              sname = sn
-              self._name_cache[sid] = sn
+          local cached_l = learned_cache[sid]
+          if cached_l ~= nil then
+            learned = cached_l
+          else
+            if type(adapter.has_spell) == "function" then
+              local ok_l, res_l = pcall(adapter.has_spell, adapter, sid)
+              learned = (ok_l and res_l == true)
+            elseif type(adapter.is_spell_learned) == "function" then
+              local ok_l, res_l = pcall(adapter.is_spell_learned, adapter, sid)
+              learned = (ok_l and res_l == true)
+            end
+            learned_cache[sid] = learned
+          end
+          if type(adapter.get_spell_cooldown) == "function" then
+            local ok_c, cd = pcall(adapter.get_spell_cooldown, adapter, sid)
+            if ok_c then rem_cd = math.max(0, Util.safe_num(cd, 0)) end
+          end
+          if type(adapter.get_spell_charges) == "function" then
+            local ok_ch, c1, c2 = pcall(adapter.get_spell_charges, adapter, sid)
+            if ok_ch then
+              cur_charges = math.max(0, Util.safe_num(c1, 0))
+              max_charges = math.max(1, Util.safe_num(c2, 1))
+            else
+              cur_charges = (rem_cd <= 0.1) and 1 or 0
+              max_charges = 1
+            end
+          else
+            cur_charges = (rem_cd <= 0.1) and 1 or 0
+            max_charges = 1
+          end
+          if sname == "" then
+            local cached_n = name_cache[sid]
+            if cached_n ~= nil then
+              sname = cached_n
+            elseif type(adapter.get_spell_name) == "function" then
+              local ok_sn, sn = pcall(adapter.get_spell_name, adapter, sid)
+              if ok_sn and type(sn) == "string" and sn ~= "" then
+                sname = sn
+                name_cache[sid] = sn
+              end
             end
           end
         end
@@ -369,29 +489,32 @@ function M.new()
         end
       end
 
-      local entry = {
-        spell_id = sid,
-        name = sname,
-        category = w.category,
-        learned = learned,
-        available = available,
-        ready = available,
-        remaining_cd = rem_cd,
-        charges = cur_charges,
-        max_charges = max_charges,
-        utilization_pct = util_pct,
-        on_cd_time_sec = st.on_cd_time_sec,
-        ready_idle_sec = st.ready_idle_sec,
-        drift_sec = st.drift_sec,
-        waste_sec = st.drift_sec,
-        times_used = st.times_used,
-        window_eta = window_eta,
-        window_name = window_name,
-        window_category = window_cat,
-        ready_before_event = ready_before_event,
-        should_hold = should_hold,
-      }
-      entries[#entries + 1] = entry
+      local entry = entry_pool[i]
+      if entry == nil then
+        entry = {}
+        entry_pool[i] = entry
+      end
+      entry.spell_id = sid
+      entry.name = sname
+      entry.category = w.category
+      entry.learned = learned
+      entry.available = available
+      entry.ready = available
+      entry.remaining_cd = rem_cd
+      entry.charges = cur_charges
+      entry.max_charges = max_charges
+      entry.utilization_pct = util_pct
+      entry.on_cd_time_sec = st.on_cd_time_sec
+      entry.ready_idle_sec = st.ready_idle_sec
+      entry.drift_sec = st.drift_sec
+      entry.waste_sec = st.drift_sec
+      entry.times_used = st.times_used
+      entry.window_eta = window_eta
+      entry.window_name = window_name
+      entry.window_category = window_cat
+      entry.ready_before_event = ready_before_event
+      entry.should_hold = should_hold
+      entries[i] = entry
       by_id[sid] = entry
 
       if available then
@@ -406,23 +529,29 @@ function M.new()
       end
     end
 
-    if #entries > 1 then
+    for i = prev_entries_n, w_n + 1, -1 do
+      entries[i] = nil
+    end
+
+    if w_n > 1 then
       table.sort(entries, compare_entry)
     end
 
-    local res = {
-      entries = entries,
-      by_id = by_id,
-      available_count = available_count,
-      learned_count = learned_count,
-      total_watched = #entries,
-      avg_utilization_pct = (learned_count > 0) and (sum_util / learned_count) or 0,
-      total_drift_sec = total_drift,
-      combat_elapsed_sec = self._combat_elapsed_sec,
-      next_major_ready = next_major_ready,
-      updated_at = now,
-    }
-    self._result = res
+    local res = self._result
+    if res == nil then
+      res = {}
+      self._result = res
+    end
+    res.entries = entries
+    res.by_id = by_id
+    res.available_count = available_count
+    res.learned_count = learned_count
+    res.total_watched = w_n
+    res.avg_utilization_pct = (learned_count > 0) and (sum_util / learned_count) or 0
+    res.total_drift_sec = total_drift
+    res.combat_elapsed_sec = self._combat_elapsed_sec
+    res.next_major_ready = next_major_ready
+    res.updated_at = now
     return res
   end
 

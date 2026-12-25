@@ -446,30 +446,7 @@ local function cd_matches_event_category(cd_cat, ev_cat)
 end
 
 local function build_cooldown_timeline(cooldowns, encounter)
-  local cd_entries = {}
-  local raw_cds = (type(cooldowns) == "table" and type(cooldowns.entries) == "table") and cooldowns.entries or {}
-  for i = 1, #raw_cds do
-    local e = raw_cds[i]
-    if type(e) == "table" then
-      cd_entries[#cd_entries + 1] = {
-        spell_id = Util.safe_num(e.spell_id, 0),
-        name = tostring(e.name or ""),
-        category = tostring(e.category or "healing"),
-        learned = (e.learned == true),
-        available = (e.available == true),
-        remaining_cd = Util.safe_num(e.remaining_cd, 0),
-        charges = Util.safe_num(e.charges, 0),
-        max_charges = Util.safe_num(e.max_charges, 1),
-        utilization_pct = Util.safe_num(e.utilization_pct, 0),
-        drift_sec = Util.safe_num(e.drift_sec, 0),
-        times_used = Util.safe_num(e.times_used, 0),
-        should_hold = (e.should_hold == true),
-        window_eta = e.window_eta,
-        window_name = e.window_name,
-        ready_before_event = e.ready_before_event,
-      }
-    end
-  end
+  local cd_entries = (type(cooldowns) == "table" and type(cooldowns.entries) == "table") and cooldowns.entries or {}
 
   local mappings = {}
   local tl = (type(encounter) == "table" and type(encounter.damage_timeline) == "table") and encounter.damage_timeline or {}
@@ -490,15 +467,16 @@ local function build_cooldown_timeline(cooldowns, encounter)
         local matched_any = false
         for ci = 1, #cd_entries do
           local cd = cd_entries[ci]
-          if cd.learned and cd_matches_event_category(cd.category, ev.category) then
+          if type(cd) == "table" and cd.learned == true and cd_matches_event_category(cd.category, ev.category) then
             matched_any = true
-            if cd.available then
-              ready_now[#ready_now + 1] = cd.name
-              ready_in_time[#ready_in_time + 1] = cd.name
-            elseif cd.remaining_cd <= eta then
-              ready_in_time[#ready_in_time + 1] = cd.name
+            local cname = cd.name or ""
+            if cd.available == true then
+              ready_now[#ready_now + 1] = cname
+              ready_in_time[#ready_in_time + 1] = cname
+            elseif Util.safe_num(cd.remaining_cd, 0) <= eta then
+              ready_in_time[#ready_in_time + 1] = cname
             else
-              unavailable[#unavailable + 1] = cd.name
+              unavailable[#unavailable + 1] = cname
             end
           end
         end
@@ -533,11 +511,7 @@ local function build_cooldown_timeline(cooldowns, encounter)
     avg_utilization_pct = (type(cooldowns) == "table") and Util.safe_num(cooldowns.avg_utilization_pct, 0) or 0,
     total_drift_sec = (type(cooldowns) == "table") and Util.safe_num(cooldowns.total_drift_sec, 0) or 0,
     next_major_ready = (type(cooldowns) == "table" and type(cooldowns.next_major_ready) == "table")
-      and {
-        spell_id = Util.safe_num(cooldowns.next_major_ready.spell_id, 0),
-        name = tostring(cooldowns.next_major_ready.name or ""),
-        category = tostring(cooldowns.next_major_ready.category or ""),
-      } or nil,
+      and cooldowns.next_major_ready or nil,
     cooldown_status = cd_entries,
     event_mappings = mappings,
   }
@@ -612,21 +586,7 @@ local function build_mana_sustainability(mana, prof, ctx)
     }
   end
 
-  local proj_copy = {}
-  if type(mana.projections) == "table" then
-    for k, v in pairs(mana.projections) do
-      if type(v) == "table" then
-        proj_copy[k] = {
-          horizon_sec = v.horizon_sec,
-          projected_mana = v.projected_mana,
-          projected_mana_pct = v.projected_mana_pct,
-          projected_with_regen_pct = v.projected_with_regen_pct,
-          will_oom = v.will_oom,
-          time_to_oom_sec = v.time_to_oom_sec,
-        }
-      end
-    end
-  end
+  local proj_ref = (type(mana.projections) == "table") and mana.projections or {}
 
   return {
     mana_pct = is_finite(mana.mana_pct) and mana.mana_pct or nil,
@@ -645,8 +605,8 @@ local function build_mana_sustainability(mana, prof, ctx)
     sustainable = (mana.sustainable ~= nil) and mana.sustainable or "unknown",
     confidence = Util.safe_num(mana.confidence, 0),
     mana_burn_uncertainty = Util.safe_num(mana.mana_burn_uncertainty, 1.0),
-    unknown_factors = copy_array(mana.unknown_factors),
-    projections = proj_copy,
+    unknown_factors = (type(mana.unknown_factors) == "table") and mana.unknown_factors or {},
+    projections = proj_ref,
   }
 end
 

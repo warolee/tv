@@ -76,8 +76,31 @@ local function call_has_spell(adapter, id)
   return false
 end
 
+local CombatState = require("engine/combat_state")
+
 local function ingest_buffs(map, list)
   if type(list) ~= "table" then
+    return
+  end
+  if CombatState.is_indexed_aura_map(list) then
+    for k, v in pairs(list) do
+      if type(k) == "number" and v ~= nil and v ~= false then
+        map[k] = true
+      end
+    end
+    return
+  end
+  local n = #list
+  if n > 0 then
+    for i = 1, n do
+      local v = list[i]
+      if type(v) == "table" then
+        local sid = v.spell_id or v.buff_id or v.id
+        if type(sid) == "number" and sid > 0 then
+          map[sid] = true
+        end
+      end
+    end
     return
   end
   for k, v in pairs(list) do

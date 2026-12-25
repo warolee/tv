@@ -63,22 +63,33 @@ function M.new()
     _alive_inc_pct = {},
     _hot_rems = {},
     _ev_etas = {},
+    _base_unknowns = {},
+    _union_unknowns = {},
+    _by_horizon = {},
+    _snapshots = {},
+    _snap_pool = {},
+    _at_risk_pool = {},
+    _unk_pool = {},
+    _cached_horizons = nil,
+    _cached_raw_horizons = nil,
   }
 
   function inst:reset()
     self._result = nil
-    self._alive_keys = {}
-    self._alive_hp_pct = {}
-    self._alive_slope = {}
-    self._alive_inc_pct = {}
-    self._hot_rems = {}
-    self._ev_etas = {}
+    self._cached_horizons = nil
+    self._cached_raw_horizons = nil
   end
 
   --- Compute horizon projections across configured {1, 3, 5, 10, 30}s windows.
   function inst:predict(roster, health, mana, encounter, cfg)
-    local horizons = normalize_horizons(cfg)
     local pred_cfg = (type(cfg) == "table" and type(cfg.prediction) == "table") and cfg.prediction or nil
+    local raw_h = pred_cfg and pred_cfg.horizons or nil
+    local horizons = self._cached_horizons
+    if horizons == nil or self._cached_raw_horizons ~= raw_h then
+      horizons = normalize_horizons(cfg)
+      self._cached_horizons = horizons
+      self._cached_raw_horizons = raw_h
+    end
     local min_conf_warn = Util.clamp(Util.safe_num(pred_cfg and pred_cfg.minConfidenceWarn, 0.55), 0, 1)
     local profile_name = (type(cfg) == "table" and cfg.activeProfile) or "mythic_plus"
     local prof = (type(cfg) == "table" and type(cfg.profiles) == "table" and cfg.profiles[profile_name]) or nil
@@ -102,7 +113,6 @@ function M.new()
     local has_incoming_heals = (type(roster) == "table" and roster.has_incoming_heals == true)
     local mana_samples = (type(mana) == "table") and Util.safe_num(mana.sample_count, 0) or 0
 
-    -- Single pass over members to precompute alive projection inputs, lowest survival, and HoT remaining times
     local a_keys = self._alive_keys
     local a_hp = self._alive_hp_pct
     local a_slope = self._alive_slope
@@ -115,7 +125,14 @@ function M.new()
     for i = 1, #members do
       local m = members[i]
       if m ~= nil and not m.dead and not m.ghost then
-        if type(m.hots) == "table" then
+        if (m.hot_count or 0) > 0 and type(m.hots) == "table" then
+          for _, hot in pairs(m.hots) do
+            if type(hot) == "table" and is_finite(hot.remaining) and hot.remaining > 0 then
+              hot_n = hot_n + 1
+              hot_rems[hot_n] = hot.remaining
+            end
+          end
+        elseif m.hot_count == nil and type(m.hots) == "table" then
           for _, hot in pairs(m.hots) do
             if type(hot) == "table" and is_finite(hot.remaining) and hot.remaining > 0 then
               hot_n = hot_n + 1
@@ -155,7 +172,6 @@ function M.new()
       end
     end
 
-    -- Precompute valid encounter timeline ETAs once outside the horizon loop
     local ev_etas = self._ev_etas
     local ev_n = 0
     if type(encounter) == "table" and type(encounter.damage_timeline) == "table" then
@@ -169,45 +185,42 @@ function M.new()
       end
     end
 
-    -- Build shared unknown_factors baseline
-    local base_unknowns = {}
-    if not has_incoming_heals then
-      base_unknowns[#base_unknowns + 1] = "missing_other_healer_incoming_heals"
-    end
-    if not has_heal_absorbs then
-      base_unknowns[#base_unknowns + 1] = "heal_absorbs_unavailable"
-    end
+    local base_unknowns = self._base_unknowns
+    local bu_n = 0
+    if not has_incoming_heals then bu_n = bu_n + 1; base_unknowns[bu_n] = "missing_other_healer_incoming_heals" end
+    if not has_heal_absorbs then bu_n = bu_n + 1; base_unknowns[bu_n] = "heal_absorbs_unavailable" end
     if inc_source == "unavailable" then
-      base_unknowns[#base_unknowns + 1] = "health_prediction_unavailable"
+      bu_n = bu_n + 1; base_unknowns[bu_n] = "health_prediction_unavailable"
     elseif inc_source == "partial_health_prediction" then
-      base_unknowns[#base_unknowns + 1] = "partial_health_prediction"
+      bu_n = bu_n + 1; base_unknowns[bu_n] = "partial_health_prediction"
     end
-    if trend_samples < 3 then
-      base_unknowns[#base_unknowns + 1] = "insufficient_trend_samples"
-    end
-    if not has_timeline then
-      base_unknowns[#base_unknowns + 1] = "no_encounter_timers"
-    end
-    if mana_samples < 3 then
-      base_unknowns[#base_unknowns + 1] = "insufficient_mana_samples"
-    end
+    if trend_samples < 3 then bu_n = bu_n + 1; base_unknowns[bu_n] = "insufficient_trend_samples" end
+    if not has_timeline then bu_n = bu_n + 1; base_unknowns[bu_n] = "no_encounter_timers" end
+    if mana_samples < 3 then bu_n = bu_n + 1; base_unknowns[bu_n] = "insufficient_mana_samples" end
+    for i = #base_unknowns, bu_n + 1, -1 do base_unknowns[i] = nil end
 
-    local by_horizon = {}
-    local snapshots = {}
-    local union_unknowns = {}
-    local union_seen = {}
-    for ui = 1, #base_unknowns do
-      local f = base_unknowns[ui]
-      union_unknowns[#union_unknowns + 1] = f
-      union_seen[f] = true
-    end
+    local union_unknowns = self._union_unknowns
+    for i = 1, bu_n do union_unknowns[i] = base_unknowns[i] end
+    local uu_n = bu_n
+
+    local by_horizon = self._by_horizon
+    local snapshots = self._snapshots
+    local h_count = #horizons
+    for i = #snapshots, h_count + 1, -1 do snapshots[i] = nil end
 
     local min_conf = 1.0
     local max_unc = 0.0
     local primary_h = horizons[1]
     local best_diff = math.huge
+    local added_long = false
+    local var_pen = math.min(0.18, math.sqrt(trend_var) / 50.0)
+    local base_unc_add = (not has_heal_absorbs and 0.02 or 0)
+      + (inc_source == "unavailable" and 0.14 or (inc_source == "partial_health_prediction" and 0.07 or 0))
+      + (trend_samples < 3 and 0.14 or 0)
+      + (not has_timeline and 0.08 or 0)
+      + var_pen
 
-    for hi = 1, #horizons do
+    for hi = 1, h_count do
       local h = horizons[hi]
       local diff_5 = math.abs(h - 5)
       if diff_5 < best_diff then
@@ -218,13 +231,11 @@ function M.new()
       local eff_h = damping_horizon(h)
       local inc_scale = (h <= 3) and (h / 3.0) or 1.0
 
-      -- Project group HP% using damped observed trend & known incoming damage only (never fabricate!)
       local trend_delta_pct = group_pct_s * eff_h
       local inc_delta_pct = 0
       if inc_source ~= "unavailable" and total_inc > 0 and total_max_hp > 0 then
         inc_delta_pct = -((total_inc * inc_scale) / total_max_hp) * 100
       end
-      -- Take conservative delta without double-counting steep downward trend + incoming damage
       local delta_pct
       if trend_delta_pct < 0 and inc_delta_pct < 0 then
         delta_pct = math.min(trend_delta_pct, inc_delta_pct)
@@ -235,9 +246,14 @@ function M.new()
       local proj_deficit = (alive_count > 0) and (100 - proj_group_hp_pct) or 0
       local proj_missing_hp = total_max_hp * (proj_deficit / 100)
 
-      -- Members projected <= emergencyPct at horizon h (using precomputed flat arrays)
+      local at_risk_keys = self._at_risk_pool[h]
+      if at_risk_keys == nil then
+        at_risk_keys = {}
+        self._at_risk_pool[h] = at_risk_keys
+      end
+      local prev_ar = #at_risk_keys
       local at_risk = 0
-      local at_risk_keys = {}
+      local ar_n = 0
       for i = 1, a_n do
         local m_trend_pct = a_slope[i] * eff_h
         local m_inc_pct = a_inc[i] * inc_scale
@@ -250,13 +266,14 @@ function M.new()
         local proj_m = Util.clamp(a_hp[i] + m_delta, 0, 100)
         if proj_m <= emergency_pct then
           at_risk = at_risk + 1
-          if #at_risk_keys < MAX_AT_RISK_KEYS then
-            at_risk_keys[#at_risk_keys + 1] = a_keys[i]
+          if ar_n < MAX_AT_RISK_KEYS then
+            ar_n = ar_n + 1
+            at_risk_keys[ar_n] = a_keys[i]
           end
         end
       end
+      for i = prev_ar, ar_n + 1, -1 do at_risk_keys[i] = nil end
 
-      -- Projected mana %
       local proj_mana_pct = nil
       if type(mana) == "table" then
         local mp = mana.projections and mana.projections[h] or nil
@@ -271,51 +288,37 @@ function M.new()
 
       local hots_exp = 0
       for i = 1, hot_n do
-        if hot_rems[i] <= h then
-          hots_exp = hots_exp + 1
-        end
+        if hot_rems[i] <= h then hots_exp = hots_exp + 1 end
       end
 
       local tl_events = 0
       for i = 1, ev_n do
-        if ev_etas[i] <= h then
-          tl_events = tl_events + 1
-        end
+        if ev_etas[i] <= h then tl_events = tl_events + 1 end
       end
 
-      -- Per-horizon unknown factors (copy baseline + long horizon flag)
-      local unknowns = {}
-      for ui = 1, #base_unknowns do
-        unknowns[ui] = base_unknowns[ui]
+      local unknowns = self._unk_pool[h]
+      if unknowns == nil then
+        unknowns = {}
+        self._unk_pool[h] = unknowns
       end
+      local prev_u = #unknowns
+      for ui = 1, bu_n do unknowns[ui] = base_unknowns[ui] end
+      local u_n = bu_n
       if h >= 10 then
-        unknowns[#unknowns + 1] = "long_horizon_extrapolation"
-        if not union_seen["long_horizon_extrapolation"] then
-          union_seen["long_horizon_extrapolation"] = true
-          union_unknowns[#union_unknowns + 1] = "long_horizon_extrapolation"
+        u_n = u_n + 1
+        unknowns[u_n] = "long_horizon_extrapolation"
+        if not added_long then
+          added_long = true
+          uu_n = uu_n + 1
+          union_unknowns[uu_n] = "long_horizon_extrapolation"
         end
       end
+      for i = prev_u, u_n + 1, -1 do unknowns[i] = nil end
 
-      -- Monotonically increasing uncertainty with horizon h + missing data + variance
-      local unc = 0.08 + 0.42 * (h / (h + 8.0))
+      local unc = 0.08 + 0.42 * (h / (h + 8.0)) + base_unc_add
       if not has_incoming_heals then
         unc = unc + 0.05 + 0.05 * math.min(1.0, h / 10.0)
       end
-      if not has_heal_absorbs then
-        unc = unc + 0.02
-      end
-      if inc_source == "unavailable" then
-        unc = unc + 0.14
-      elseif inc_source == "partial_health_prediction" then
-        unc = unc + 0.07
-      end
-      if trend_samples < 3 then
-        unc = unc + 0.14
-      end
-      if not has_timeline then
-        unc = unc + 0.08
-      end
-      unc = unc + math.min(0.18, math.sqrt(trend_var) / 50.0)
       unc = Util.clamp(unc, 0.05, 0.98)
       local conf = Util.round(Util.clamp(1.0 - unc, 0.02, 0.95), 4)
       local band = band_for_confidence(conf)
@@ -323,40 +326,46 @@ function M.new()
       if conf < min_conf then min_conf = conf end
       if unc > max_unc then max_unc = unc end
 
-      local snap = {
-        horizon_sec = h,
-        projected_group_hp_pct = proj_group_hp_pct,
-        projected_deficit = proj_deficit,
-        projected_missing_hp = proj_missing_hp,
-        members_at_risk = at_risk,
-        at_risk_keys = at_risk_keys,
-        lowest_member_survival_sec = lowest_survival_sec,
-        has_survival_estimate = (lowest_survival_sec ~= nil),
-        projected_mana_pct = proj_mana_pct,
-        hots_expiring_count = hots_exp,
-        timeline_events_in_window = tl_events,
-        uncertainty = Util.round(unc, 4),
-        confidence = conf,
-        confidence_band = band,
-        low_confidence_warning = (conf < min_conf_warn),
-        unknown_factors = unknowns,
-      }
+      local snap = self._snap_pool[h]
+      if snap == nil then
+        snap = {}
+        self._snap_pool[h] = snap
+      end
+      snap.horizon_sec = h
+      snap.projected_group_hp_pct = proj_group_hp_pct
+      snap.projected_deficit = proj_deficit
+      snap.projected_missing_hp = proj_missing_hp
+      snap.members_at_risk = at_risk
+      snap.at_risk_keys = at_risk_keys
+      snap.lowest_member_survival_sec = lowest_survival_sec
+      snap.has_survival_estimate = (lowest_survival_sec ~= nil)
+      snap.projected_mana_pct = proj_mana_pct
+      snap.hots_expiring_count = hots_exp
+      snap.timeline_events_in_window = tl_events
+      snap.uncertainty = Util.round(unc, 4)
+      snap.confidence = conf
+      snap.confidence_band = band
+      snap.low_confidence_warning = (conf < min_conf_warn)
+      snap.unknown_factors = unknowns
       by_horizon[h] = snap
       snapshots[hi] = snap
     end
+    for i = #union_unknowns, uu_n + 1, -1 do union_unknowns[i] = nil end
 
-    local res = {
-      horizons = horizons,
-      by_horizon = by_horizon,
-      snapshots = snapshots,
-      primary_horizon = primary_h,
-      primary = by_horizon[primary_h],
-      min_confidence = min_conf,
-      max_uncertainty = max_unc,
-      unknown_factors = union_unknowns,
-      updated_at = (type(roster) == "table" and roster.updated_at) or 0,
-    }
-    self._result = res
+    local res = self._result
+    if res == nil then
+      res = {}
+      self._result = res
+    end
+    res.horizons = horizons
+    res.by_horizon = by_horizon
+    res.snapshots = snapshots
+    res.primary_horizon = primary_h
+    res.primary = by_horizon[primary_h]
+    res.min_confidence = min_conf
+    res.max_uncertainty = max_unc
+    res.unknown_factors = union_unknowns
+    res.updated_at = (type(roster) == "table" and roster.updated_at) or 0
     return res
   end
 
