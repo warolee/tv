@@ -729,9 +729,19 @@ function M.run(opts)
   return report
 end
 
--- Allow direct execution via `lua5.4 tests/benchmark.lua` or `luajit tests/benchmark.lua`.
+-- Allow direct execution via `lua5.4 tests/benchmark.lua [--warmup=N --ticks=N --endurance=N]`.
 if type(arg) == "table" and type(arg[0]) == "string" and string.match(arg[0], "benchmark%.lua$") then
-  local report = M.run()
+  local cli_opts = {}
+  for i = 1, #arg do
+    local a = tostring(arg[i] or "")
+    local w = string.match(a, "^%-%-warmup=(%d+)$")
+    local t = string.match(a, "^%-%-ticks=(%d+)$")
+    local e = string.match(a, "^%-%-endurance=(%d+)$")
+    if w ~= nil then cli_opts.warmup = tonumber(w) end
+    if t ~= nil then cli_opts.ticks = tonumber(t) end
+    if e ~= nil then cli_opts.endurance_ticks = tonumber(e) end
+  end
+  local report = M.run(cli_opts)
   if not report.overall_pass then
     -- Exit non-zero if endurance bounds or exceptions failed; keep informative exit for target inspection
     if not report.endurance.bounds_ok or not report.endurance.zero_exceptions then

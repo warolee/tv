@@ -1,5 +1,5 @@
 --[[ SylvanasHealingSuite — tests/run_tests.lua
-     Top-level deterministic test runner executing all 7 test modules.
+     Top-level deterministic test runner executing all 9 test modules.
      Compatible with Lua 5.1 / LuaJIT 2.1 AND Lua 5.4.
      Usage:
        lua5.4 tests/run_tests.lua
@@ -20,6 +20,7 @@ local modules = {
   "tests/test_ui_telemetry_replay",
   "tests/test_adversarial_audit",
   "tests/test_phase2_audit",
+  "tests/test_phase2_scenarios",
 }
 
 local run_bench = false
