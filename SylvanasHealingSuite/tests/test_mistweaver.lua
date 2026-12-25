@@ -433,16 +433,17 @@ function M.run()
     end)
 
     -- 20-21: Fistweaving & Mana Tea
-    T.it("mistweaver: fistweaving respects melee/RWK range and recommends Jadefire Stomp -> RWK -> RSK -> BoK -> TP", function()
+    T.it("mistweaver: fistweaving respects melee/RWK range and SimC RWK replaces RSK (JFS -> RWK/RSK -> BoK -> TP)", function()
+      local enemy = MockAdapter.make_unit({ name = "Dummy", hostile = true, in_combat = true, pos = { x = 4, y = 0, z = 0 } })
+
+      -- Build 1: Rushing Wind Kick talented (SimC 12.1.7/12.2.0: 467307 replaces 107428)
       local l = base_learned()
       l[Spells.TALENTS.JADEFIRE_STOMP[1]] = true
       l[Spells.TALENTS.JADEFIRE_TEACHINGS[1]] = true
       l[Spells.TALENTS.RUSHING_WIND_KICK[1]] = true
-      local enemy = MockAdapter.make_unit({ name = "Dummy", hostile = true, in_combat = true, pos = { x = 4, y = 0, z = 0 } })
       local ctx, members, me = make_mw_ctx({ learned = l, hp_pct = 100, enemies = { enemy } })
       ctx.adapter:set_cooldown(116680, 20)
       ctx.adapter:set_charges(115151, 0, 2)
-      -- Full RM coverage not needed since 0 charges
       local r1 = Mistweaver.recommend(ctx)
       T.assert_eq(r1.reason_code, "MW_FW_JADEFIRE_STOMP")
 
@@ -451,18 +452,36 @@ function M.run()
       local r2 = Mistweaver.recommend(ctx)
       T.assert_eq(r2.reason_code, "MW_FW_RUSHING_WIND_KICK")
 
+      -- With RWK on CD, replaced RSK must NOT be recommended; falls through to BoK (TotM=3) -> TP
       ctx.adapter:set_cooldown(467307, 8)
-      local r3 = Mistweaver.recommend(ctx)
-      T.assert_eq(r3.reason_code, "MW_FW_RISING_SUN_KICK")
-
-      ctx.adapter:set_cooldown(107428, 8)
       ctx.combat.buffs[202090] = { spell_id = 202090, stacks = 3, remaining = 12 }
-      local r4 = Mistweaver.recommend(ctx)
-      T.assert_eq(r4.reason_code, "MW_FW_BLACKOUT_KICK_TOTM")
+      local r3 = Mistweaver.recommend(ctx)
+      T.assert_eq(r3.reason_code, "MW_FW_BLACKOUT_KICK_TOTM", "RWK on CD must skip replaced RSK")
 
       ctx.adapter:set_cooldown(100784, 3)
-      local r5 = Mistweaver.recommend(ctx)
-      T.assert_eq(r5.reason_code, "MW_FW_TIGER_PALM")
+      local r4 = Mistweaver.recommend(ctx)
+      T.assert_eq(r4.reason_code, "MW_FW_TIGER_PALM")
+
+      -- Build 2: Rushing Wind Kick untalented -> Rising Sun Kick (107428) -> BoK -> TP
+      local l2 = base_learned()
+      l2[Spells.TALENTS.RUSHING_WIND_KICK[1]] = false
+      l2[Spells.TALENTS.JADEFIRE_TEACHINGS[1]] = true
+      local ctx2, _, me2 = make_mw_ctx({ learned = l2, hp_pct = 100, enemies = { enemy } })
+      ctx2.adapter:set_cooldown(116680, 20)
+      ctx2.adapter:set_charges(115151, 0, 2)
+      me2._buffs = { { spell_id = 388026, name = "JFT", remaining = 12 } }
+      ctx2.combat.buffs = { [388026] = { spell_id = 388026, remaining = 12 } }
+      local r5 = Mistweaver.recommend(ctx2)
+      T.assert_eq(r5.reason_code, "MW_FW_RISING_SUN_KICK")
+
+      ctx2.adapter:set_cooldown(107428, 8)
+      ctx2.combat.buffs[202090] = { spell_id = 202090, stacks = 3, remaining = 12 }
+      local r6 = Mistweaver.recommend(ctx2)
+      T.assert_eq(r6.reason_code, "MW_FW_BLACKOUT_KICK_TOTM")
+
+      ctx2.adapter:set_cooldown(100784, 3)
+      local r7 = Mistweaver.recommend(ctx2)
+      T.assert_eq(r7.reason_code, "MW_FW_TIGER_PALM")
       T.assert_not_nil(members)
     end)
 

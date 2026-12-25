@@ -360,8 +360,20 @@ function M.new(adapter, opts)
     local now = combat.now or Util.safe_method(self.adapter, "now", 0)
 
     -- Zoning cleanup: reset encounter timers and transient visuals when instance/map changes
-    local cur_inst_id = (self.adapter and self.adapter.get_instance_id) and Util.safe_method(self.adapter, "get_instance_id", nil) or nil
-    local cur_map_id = (self.adapter and self.adapter.get_map_id) and Util.safe_method(self.adapter, "get_map_id", nil) or nil
+    local cur_inst_id, cur_map_id = nil, nil
+    if self.adapter and type(self.adapter.get_instance_context) == "function" then
+      local ok_ic, ic = pcall(self.adapter.get_instance_context, self.adapter)
+      if ok_ic and type(ic) == "table" then
+        cur_inst_id = ic.instance_id
+        cur_map_id = ic.map_id
+      end
+    end
+    if cur_inst_id == nil and self.adapter and self.adapter.get_instance_id then
+      cur_inst_id = Util.safe_method(self.adapter, "get_instance_id", nil)
+    end
+    if cur_map_id == nil and self.adapter and self.adapter.get_map_id then
+      cur_map_id = Util.safe_method(self.adapter, "get_map_id", nil)
+    end
     if (self._last_instance_id ~= nil and cur_inst_id ~= nil and cur_inst_id ~= self._last_instance_id)
         or (self._last_map_id ~= nil and cur_map_id ~= nil and cur_map_id ~= self._last_map_id) then
       if self.encounter_state and type(self.encounter_state.on_encounter_end) == "function" then

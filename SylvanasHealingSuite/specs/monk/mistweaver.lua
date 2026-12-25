@@ -392,6 +392,18 @@ local function find_aura(list, id_or_list, now)
   return nil, 0, 0
 end
 
+--- Return (owned_aura, rem, stacks, cohealer_seen) excluding auras flagged is_mine == false.
+local function find_owned_aura(list, id_or_list, now)
+  local aura, rem, stacks = find_aura(list, id_or_list, now)
+  if aura == nil then
+    return nil, 0, 0, false
+  end
+  if aura.is_mine == false then
+    return nil, 0, 0, true
+  end
+  return aura, rem, stacks, false
+end
+
 local function build_buff_type_reverse(adapter)
   local rev = {}
   if type(adapter) ~= "table" and type(adapter) ~= "userdata" then
@@ -800,15 +812,15 @@ local function read_sheilun_clouds(adapter, player_buffs, cs, ctx)
   if type(cs) == "table" and is_finite(cs.sheilun_clouds) then
     return math.max(0, math.floor(cs.sheilun_clouds))
   end
+  local aura, _, stacks = find_aura(player_buffs, Spells.BUFFS.SHEILUN_CLOUDS, 0)
+  if aura then
+    return stacks
+  end
   if type(adapter) == "table" or type(adapter) == "userdata" then
     local ok, cur = pcall(_invoke1, adapter, "get_spell_charges", Spells.SPELLS.SHEILUNS_GIFT[1])
     if ok and cur ~= NO_METHOD and is_finite(cur) and cur >= 0 then
       return math.floor(cur)
     end
-  end
-  local aura, _, stacks = find_aura(player_buffs, Spells.SPELLS.SHEILUNS_GIFT[1], 0)
-  if aura then
-    return stacks
   end
   return 0
 end
@@ -977,6 +989,7 @@ function M.analyze(ctx)
   local tank_target = nil
   local tank_hp = 101
   local rm_count = 0
+  local cohealer_rm_count = 0
   local rm_expiring_count = 0
   local rm_injured_count = 0
   local em_count = 0
@@ -1013,8 +1026,11 @@ function M.analyze(ctx)
         end
       end
 
-      local rm_aura, rm_rem = find_aura(m.buffs, Spells.BUFFS.RENEWING_MIST, now)
-      local em_aura = find_aura(m.buffs, Spells.BUFFS.ENVELOPING_MIST, now)
+      local rm_aura, rm_rem, _, rm_cohealer = find_owned_aura(m.buffs, Spells.BUFFS.RENEWING_MIST, now)
+      if rm_cohealer then
+        cohealer_rm_count = cohealer_rm_count + 1
+      end
+      local em_aura = find_owned_aura(m.buffs, Spells.BUFFS.ENVELOPING_MIST, now)
       if s3_active then
         local vc_aura = find_aura(m.buffs, Spells.TIER_SETS.MID3_VOID_COCOON_PTR, now)
         if vc_aura then
@@ -1132,12 +1148,20 @@ function M.analyze(ctx)
     rm_target_count = alive_count
   end
 
-  local rm_charges, rm_max_charges = read_spell_charges(adapter, cs, Spells.SPELLS.RENEWING_MIST[1], "renewing_mist", 2)
+  local default_rm_max = tal.pool_of_mists and 3 or 2
+  local rm_charges, rm_max_charges = read_spell_charges(adapter, cs, Spells.SPELLS.RENEWING_MIST[1], "renewing_mist", default_rm_max)
+  if tal.pool_of_mists and rm_max_charges < 3 then
+    rm_max_charges = 3
+  end
   local rm_cd_rem = read_spell_cd(adapter, cs, Spells.SPELLS.RENEWING_MIST[1], "renewing_mist")
+
+  local player_moving = (type(cs) == "table" and cs.moving == true)
+    or (player ~= nil and safe_call0(player, "is_moving", false) == true)
 
   -- Active player buffs & procs
   local tft_aura, tft_rem = find_aura(player_buffs, Spells.BUFFS.THUNDER_FOCUS_TEA, now)
   local viv_aura, viv_rem = find_aura(player_buffs, Spells.BUFFS.VIVACIOUS_VIVIFICATION, now)
+  local zp_proc_aura = find_aura(player_buffs, Spells.BUFFS.ZEN_PULSE_PROC, now)
   local sf_ready_aura = find_aura(player_buffs, Spells.BUFFS.SPIRITFONT_READY, now)
   local sf_active_aura = find_aura(player_buffs, Spells.BUFFS.SPIRITFONT_ACTIVE, now)
   local jft_aura, jft_rem = find_aura(player_buffs, Spells.BUFFS.JADEFIRE_TEACHINGS, now)
@@ -1145,6 +1169,8 @@ function M.analyze(ctx)
   local totm_aura, _, totm_stacks = find_aura(player_buffs, Spells.BUFFS.TEACHINGS_OF_THE_MONASTERY, now)
   local yulon_aura, yulon_rem = find_aura(player_buffs, Spells.BUFFS.INVOKE_YULON, now)
   local chiji_aura, chiji_rem = find_aura(player_buffs, Spells.BUFFS.INVOKE_CHIJI, now)
+  local chiji_move_aura = find_aura(player_buffs, Spells.BUFFS.INVOKE_CHIJI_MOVE_CAST, now)
+  local chiji_instant_em = (chiji_move_aura ~= nil) or (chiji_aura ~= nil and totm_aura ~= nil and totm_stacks >= 3)
   local conduit_aura, conduit_rem = find_aura(player_buffs, Spells.BUFFS.CELESTIAL_CONDUIT, now)
   local aoh_aura = find_aura(player_buffs, Spells.BUFFS.ASPECT_OF_HARMONY, now)
   local mt_chan_aura = find_aura(player_buffs, Spells.BUFFS.MANA_TEA_CHANNEL, now)
@@ -1187,21 +1213,23 @@ function M.analyze(ctx)
   local bok_cd = read_spell_cd(adapter, cs, Spells.SPELLS.BLACKOUT_KICK[1], "blackout_kick")
 
   local mid2_4pc_proc_active = mid2_proc_aura ~= nil
-  local rsk_ready = (rsk_cd <= 0.1) or mid2_4pc_proc_active
+  -- SimC 12.1.7/12.2.0: Rushing Wind Kick (467307) replaces Rising Sun Kick (107428).
+  local rsk_ready = (not tal.rushing_wind_kick) and ((rsk_cd <= 0.1) or mid2_4pc_proc_active)
   local rwk_ready = tal.rushing_wind_kick and ((rwk_cd <= 0.1) or mid2_4pc_proc_active)
 
   local enemy_unit, in_melee, in_rwk_range, enemy_count = read_melee_enemy(ctx, cs, adapter, player)
   local sheilun_clouds = read_sheilun_clouds(adapter, player_buffs, cs, ctx)
   local vitality_pool = read_vitality_pool(player_buffs, cs, ctx)
 
-  -- TFT empowerment option evaluation
+  -- TFT empowerment option evaluation (RWK replaces RSK when talented)
   local tft_options = {
     { key = "renewing_mist", spell_id = 115151, effect = "+10s duration (spreads RM cleave)" },
     { key = "enveloping_mist", spell_id = 124682, effect = "Instant cast + immediate burst heal" },
-    { key = "rising_sun_kick", spell_id = 107428, effect = "-9s cooldown (extra fistweaving / Rapid Diffusion)" },
   }
   if tal.rushing_wind_kick then
-    tft_options[#tft_options + 1] = { key = "rushing_wind_kick", spell_id = 467307, effect = "Empowered cone burst heal + CDR" }
+    tft_options[#tft_options + 1] = { key = "rushing_wind_kick", spell_id = 467307, effect = "Empowered cone burst heal + CDR (replaces RSK)" }
+  else
+    tft_options[#tft_options + 1] = { key = "rising_sun_kick", spell_id = 107428, effect = "-9s cooldown (extra fistweaving / Rapid Diffusion)" }
   end
   if s3_active and (tier_set.mid3_2pc_ptr or tier_set.mid3_4pc_ptr) then
     tft_options[#tft_options + 1] = { key = "void_cocoon_synergy", spell_id = Spells.TIER_SETS.MID3_VOID_COCOON_PTR, effect = "PTR MID3: Zen Pulse -5s TFT CD & Void Cocoon uptime" }
@@ -1209,7 +1237,9 @@ function M.analyze(ctx)
   local tft_rec_option = "renewing_mist"
   if lowest_member and lowest_hp <= (profile.tankHpPct or 55) then
     tft_rec_option = "enveloping_mist"
-  elseif in_melee and rsk_ready then
+  elseif tal.rushing_wind_kick and (in_rwk_range or in_melee) and rwk_ready then
+    tft_rec_option = "rushing_wind_kick"
+  elseif (not tal.rushing_wind_kick) and in_melee and rsk_ready then
     tft_rec_option = "rising_sun_kick"
   end
 
@@ -1287,12 +1317,14 @@ function M.analyze(ctx)
     alive_count = alive_count,
     injured_count = injured_count,
     avg_deficit_pct = avg_deficit_pct,
+    player_moving = player_moving,
     lowest_member = lowest_member,
     tank_target = tank_target,
     enemy_unit = enemy_unit,
     enemy_count = enemy_count,
     rm_coverage = {
       count = rm_count,
+      cohealer_count = cohealer_rm_count,
       total_alive = alive_count,
       pct = rm_pct,
       target_count = rm_target_count,
@@ -1312,7 +1344,8 @@ function M.analyze(ctx)
       vivacious_ready = viv_aura ~= nil,
       vivacious_rem = viv_rem,
       zen_pulse_learned = tal.zen_pulse,
-      zen_pulse_ready = tal.zen_pulse and (zen_pulse_cd <= 0.1),
+      zen_pulse_proc_active = zp_proc_aura ~= nil,
+      zen_pulse_ready = (zp_proc_aura ~= nil) or (tal.zen_pulse and (zen_pulse_cd <= 0.1)),
       zen_pulse_cd_rem = zen_pulse_cd,
       best_target = best_vivify_target,
       best_target_name = best_vivify_target and best_vivify_target.name or nil,
@@ -1327,6 +1360,7 @@ function M.analyze(ctx)
       mist_wrap_talent = tal.mist_wrap,
       spiritfont_ready = sf_ready_aura ~= nil,
       tft_instant_ready = tft_aura ~= nil,
+      chiji_instant_ready = chiji_instant_em,
     },
     soothing_mist_state = {
       channeling = channeling_soothing,
@@ -1617,18 +1651,23 @@ function M.recommend(ctx)
   end
 
   -- 5. Major Burst: Sheilun's Gift / Yu'lon / Chi-Ji / Celestial Conduit
+  local moving = (diag.player_moving == true)
   local grp_thresh = profile.groupDeficitPct or 28
   if diag.sheilun_clouds.ready_to_cast and diag.injured_count >= 2 then
-    local sg_target = diag.vivify_cleave_value.best_target or lowest
-    local s3_note = ""
-    if diag.void_cocoon.active then
-      s3_note = " (PTR MID3: pairs with Zen Pulse for Void Cocoon!)"
+    if moving then
+      reject("sheiluns_gift", Spells.SPELLS.SHEILUNS_GIFT[1], "player_moving_requires_instant")
+    else
+      local sg_target = diag.vivify_cleave_value.best_target or lowest
+      local s3_note = ""
+      if diag.void_cocoon.active then
+        s3_note = " (PTR MID3: pairs with Zen Pulse for Void Cocoon!)"
+      end
+      return make_rec(diag, rejected, "sheiluns_gift", Spells.SPELLS.SHEILUNS_GIFT[1], "throughput", 5, sg_target,
+        "MW_SHEILUNS_GIFT_BURST",
+        string.format("Sheilun's Gift ready with %d/%d clouds for %d injured allies%s.",
+          diag.sheilun_clouds.stacks, diag.sheilun_clouds.threshold, diag.injured_count, s3_note),
+        0.90)
     end
-    return make_rec(diag, rejected, "sheiluns_gift", Spells.SPELLS.SHEILUNS_GIFT[1], "throughput", 5, sg_target,
-      "MW_SHEILUNS_GIFT_BURST",
-      string.format("Sheilun's Gift ready with %d/%d clouds for %d injured allies%s.",
-        diag.sheilun_clouds.stacks, diag.sheilun_clouds.threshold, diag.injured_count, s3_note),
-      0.90)
   else
     reject("sheiluns_gift", Spells.SPELLS.SHEILUNS_GIFT[1], "insufficient_clouds_or_injured")
   end
@@ -1676,15 +1715,17 @@ function M.recommend(ctx)
     reject("thunder_focus_tea", Spells.SPELLS.THUNDER_FOCUS_TEA[1], "on_cooldown_or_buff_active")
   end
 
-  -- 7. Enveloping Mist (tank / spike / Spiritfont / TFT instant)
+  -- 7. Enveloping Mist (tank / spike / Spiritfont / TFT instant / Chi-Ji instant)
+  -- SimC 1260565: Spiritfont reduces EM cast time by -50% (1.0s), NOT instant.
   local em_state = diag.enveloping_mist_state
   local em_target = em_state.best_target
   local tank_thresh = profile.tankHpPct or 55
+  local em_instant = (em_state.tft_instant_ready == true) or (em_state.chiji_instant_ready == true)
   local em_needed = false
   if em_target then
     if em_state.spiritfont_ready and em_target.hp_pct < 92 then
       em_needed = true
-    elseif em_state.tft_instant_ready and em_target.hp_pct < 85 then
+    elseif em_instant and em_target.hp_pct < 85 then
       em_needed = true
     elseif em_target.role == "tank" and em_target.hp_pct <= tank_thresh then
       em_needed = true
@@ -1693,13 +1734,18 @@ function M.recommend(ctx)
     end
   end
   if em_needed and em_target then
-    local tag = "Enveloping Mist"
-    if em_state.spiritfont_ready then tag = "Spiritfont Enveloping Mist"
-    elseif em_state.tft_instant_ready then tag = "Instant TFT Enveloping Mist" end
-    return make_rec(diag, rejected, "enveloping_mist", Spells.SPELLS.ENVELOPING_MIST[1], "single_target", 7, em_target,
-      "MW_ENVELOPING_MIST",
-      string.format("%s on %s (%.1f%% HP, +%.0f%% verified amp).", tag, em_target.name, em_target.hp_pct, em_state.amp_pct),
-      0.87)
+    if moving and not em_instant then
+      reject("enveloping_mist", Spells.SPELLS.ENVELOPING_MIST[1], "player_moving_requires_instant")
+    else
+      local tag = "Enveloping Mist"
+      if em_state.tft_instant_ready then tag = "Instant TFT Enveloping Mist"
+      elseif em_state.chiji_instant_ready then tag = "Instant Chi-Ji Enveloping Mist"
+      elseif em_state.spiritfont_ready then tag = "Spiritfont Enveloping Mist (-50% cast)" end
+      return make_rec(diag, rejected, "enveloping_mist", Spells.SPELLS.ENVELOPING_MIST[1], "single_target", 7, em_target,
+        "MW_ENVELOPING_MIST",
+        string.format("%s on %s (%.1f%% HP, +%.0f%% verified amp).", tag, em_target.name, em_target.hp_pct, em_state.amp_pct),
+        0.87)
+    end
   else
     reject("enveloping_mist", Spells.SPELLS.ENVELOPING_MIST[1], "no_spike_or_proc_target")
   end
@@ -1710,7 +1756,8 @@ function M.recommend(ctx)
     local rm_reason = string.format("Renewing Mist coverage %d/%d (charges %d/%d)",
       rm.count, rm.target_count, rm.charges, rm.max_charges)
     if rm.capping_charges then
-      rm_reason = "Avoid capping Renewing Mist charges (2/2) -> spread for Vivify cleave"
+      rm_reason = string.format("Avoid capping Renewing Mist charges (%d/%d) -> spread for Vivify cleave",
+        rm.charges, rm.max_charges)
     elseif rm.expiring_soon_count > 0 then
       rm_reason = string.format("Renewing Mist expiring (<4s on %d ally) -> maintain cleave coverage", rm.expiring_soon_count)
     end
@@ -1725,33 +1772,38 @@ function M.recommend(ctx)
   -- 9. Vivify cleave (preferring Vivacious Vivification / Zen Pulse)
   local viv = diag.vivify_cleave_value
   if viv.best_target and (viv.vivacious_ready and viv.best_target.hp_pct < 92 or (diag.injured_count >= 2 and viv.rm_targets_injured >= 1 and viv.best_target.hp_pct < 82) or viv.best_target.hp_pct < 72) then
-    local reason_code = "MW_VIVIFY_CLEAVE"
-    local extra = string.format("cleaving %d injured RM targets", viv.rm_targets_injured)
-    if viv.vivacious_ready then
-      reason_code = "MW_VIVIFY_VIVACIOUS_INSTANT"
-      extra = "instant Vivacious Vivification proc + " .. extra
-    end
-    if viv.zen_pulse_ready then
-      extra = extra .. " (Zen Pulse ready)"
-      if diag.void_cocoon.active then
-        extra = extra .. " [PTR MID3: Void Cocoon trigger]"
+    if moving and not viv.vivacious_ready then
+      reject("vivify", Spells.SPELLS.VIVIFY[1], "player_moving_requires_instant")
+    else
+      local reason_code = "MW_VIVIFY_CLEAVE"
+      local extra = string.format("cleaving %d injured RM targets", viv.rm_targets_injured)
+      if viv.vivacious_ready then
+        reason_code = "MW_VIVIFY_VIVACIOUS_INSTANT"
+        extra = "instant Vivacious Vivification proc + " .. extra
       end
+      if viv.zen_pulse_ready then
+        extra = extra .. " (Zen Pulse ready)"
+        if diag.void_cocoon.active then
+          extra = extra .. " [PTR MID3: Void Cocoon trigger]"
+        end
+      end
+      return make_rec(diag, rejected, "vivify", Spells.SPELLS.VIVIFY[1], "cleave_heal", 9, viv.best_target,
+        reason_code,
+        string.format("Vivify on %s (%.1f%% HP) — %s.", viv.best_target.name, viv.best_target.hp_pct, extra),
+        0.84)
     end
-    return make_rec(diag, rejected, "vivify", Spells.SPELLS.VIVIFY[1], "cleave_heal", 9, viv.best_target,
-      reason_code,
-      string.format("Vivify on %s (%.1f%% HP) — %s.", viv.best_target.name, viv.best_target.hp_pct, extra),
-      0.84)
   else
     reject("vivify", Spells.SPELLS.VIVIFY[1], "no_cleave_or_injured_target")
   end
 
-  -- 10. Mana Tea (stacks >= threshold & mana low)
+  -- 10. Mana Tea (stacks >= threshold & mana low; SimC 115294 castable while moving at -40% speed)
   local mt = diag.mana_tea_efficiency
   if mt.recommend_drink and not mt.channeling then
+    local move_note = moving and " (-40% move speed while channeling)" or ""
     return make_rec(diag, rejected, "mana_tea", Spells.SPELLS.MANA_TEA[1], "mana", 10, nil,
       "MW_MANA_TEA_DRINK",
-      string.format("Mana Tea at %d stacks (%.1f%% mana) -> channel %.1fs (%.2fs/stack, ~%.0f mana return).",
-        mt.stacks, mt.mana_pct, mt.channel_sec, mt.tick_sec, mt.estimated_mana_return),
+      string.format("Mana Tea at %d stacks (%.1f%% mana) -> channel %.1fs (%.2fs/stack, ~%.0f mana return)%s.",
+        mt.stacks, mt.mana_pct, mt.channel_sec, mt.tick_sec, mt.estimated_mana_return, move_note),
       0.85)
   else
     reject("mana_tea", Spells.SPELLS.MANA_TEA[1], "stacks_below_threshold_or_mana_sufficient")

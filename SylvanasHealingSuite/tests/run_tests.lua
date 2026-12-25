@@ -19,6 +19,7 @@ local modules = {
   "tests/test_drawing",
   "tests/test_ui_telemetry_replay",
   "tests/test_adversarial_audit",
+  "tests/test_phase2_audit",
 }
 
 local run_bench = false
