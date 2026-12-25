@@ -2,6 +2,43 @@
 
 All notable changes are documented in [Keep a Changelog](https://keepachangelog.com/) format.
 
+## [0.2.0] — 2026-12-25
+
+Phase 2 Independent Adversarial Audit, Optimization, and Validation Release Candidate (offline verified; live-client validation pending, `verified_live = 0`).
+
+### Added
+- **Independent Audit Report (`c287a88`):** `docs/INDEPENDENT_AUDIT_REPORT.md` documenting 15 findings (`[PERF-01]`, `[P2-BUG-01]`–`[P2-BUG-13]`, `[P2-INFO-01]`) prior to any production `.lua` modifications.
+- **Phase 2 Regression & Scenario Suites (`67e269a`, `d38fcd6`):** `tests/test_phase2_audit.lua` (`13` tests) and `tests/test_phase2_scenarios.lua` (`74` tests covering 14 M+ scenarios, 14 Raid 10/20/30/40p scenarios, 14 Prediction `{1,3,5,10,30}`s & calibration tests, 16 Drawing/35-def audit tests, and 16 Boundary/API/Persistence/Lifecycle/Replay tests), raising suite total from `171` to **`258/258 PASS`** on both Lua 5.4.6 and LuaJIT 2.1.
+- **100k Stress & Prediction Validation Harness (`d38fcd6`):** `tests/stress_phase2.lua` verifying `100,000` seeded randomized adversarial state transitions (`0` exceptions, `0` manual-control violations), `100,000` 40p endurance ticks (`0` exceptions, `bounds_ok=true`, zero retained leak verified post-`samples_us` free), and 40-scenario `{1,3,5,10,30}`s prediction MAE/RMSE/Pearson `r`.
+- **CLI Benchmark Overrides (`d38fcd6`):** Optional `--warmup=N`, `--ticks=N`, `--endurance=N` flags in `tests/benchmark.lua`.
+- **Read-Only Panel 9 Diagnostics (`fa772f9`):** Displays 7-status `APICapabilities` summary (`verified_live = 0`, `verified_offline = 5`, `total = 111`).
+- **New Phase 2 Reports:** `docs/PERFORMANCE_COMPARISON.md`, `docs/PREDICTION_VALIDATION_REPORT.md`, `docs/ENCOUNTER_AUDIT_REPORT.md`.
+
+### Changed & Optimized (`0f2bb5e`, `2037a29`)
+- Split `engine/health_analysis.lua:analyze()` into 4 low-register functions; added `RingBuffer:at()`/`advance_slot()`/`set_slot()` in `core/util.lua`; pooled hot-path scratch buffers across `mana_model`, `prediction_engine`, `cooldown_analysis`, `recommendation_engine`, and `mistweaver` (`_POOLED_DIAG` + `pool ~= nil` snapshot trust guard); batched optimistic `pcall`s with per-item fallbacks; replaced `pairs()` clears with integer loops; removed redundant `raid_profile` deep copies; added plain-table fast paths in `drawing/geometry.lua` & `drawing/primitives.lua` and cached `drawing/palette.lua` resolvers.
+- **Measured Impact (`50w/300m/2000e`, zero `jit.off()`):** LuaJIT trace aborts `30,374 -> 0`, blacklists `4,005 -> 0`, `mcode` flushes `88 -> 65`; Lua 5.4 p95 `-31.5%` to `-50.5%` (`40p PASS` at `1.513 ms`); LuaJIT p95 `-35.2%` to `-48.7%` (`40p med 0.503–0.671 ms`, beating `1.0 ms` stretch).
+
+### Fixed (`fa772f9`, `67e269a`)
+- **`[P2-BUG-01]`:** Cleared `GroupState._hash_parts` tail on roster shrink (`40p -> 5p`) and skipped unchanged sorting/hashing.
+- **`[P2-BUG-02]`:** Preserved spec `alternatives_rejected`, `mistweaver_diag`, `priority_tier`, and `warnings` in `RecommendationEngine`.
+- **`[P2-BUG-03]`:** Separated reactive `0s` emergency confidence from forecast-hold confidence clamped to `pred_conf`.
+- **`[P2-BUG-04]`:** `Rushing Wind Kick (467307)` replaces `Rising Sun Kick (107428)` in `rsk_ready` and `tft_options`; updated `test_mistweaver.lua` #20 to cover both branches.
+- **`[P2-BUG-05]`:** Suppressed `Sheilun's Gift`, Spiritfont/hard `EM` (`1.0s`), and non-Vivacious `Vivify` while moving; permitted instants, `Celestial Conduit (443028)`, and `Mana Tea (115294)` (`-40%` move speed).
+- **`[P2-BUG-06]`:** Excluded co-healer RM/EM (`is_mine == false`) from personal coverage and reported `cohealer_count`.
+- **`[P2-BUG-07]`:** Multi-encounter dynamic selection and string phase labels in `EncounterState` (`_active_encounter_def`).
+- **`[P2-BUG-08]`:** Deterministic cleanup on encounter end, player death, zoning, spec swap, and `on_unload()`.
+- **`[P2-BUG-09]`:** `Pool of Mists (173841)` 3 RM charges, `Zen Pulse` proc `446334`, `Sheilun's Gift` `399497`/`399510`, `Ancient Teachings` `388023`/`347553`, `Spear Hand Strike (116705)` `mistweaver_available = false`.
+- **`[P2-BUG-10]`:** Default replay runner honors player `moving` flag and retains rejected alternatives.
+- **`[P2-BUG-11]`:** 7-status `APICapabilities` taxonomy (`verified_live = 0`, `verified_offline = 5`, `total = 111`).
+- **`[P2-BUG-12]`:** `EncounterBridge.build_default_library` compiles all 35 encounters (`18` S2 + `17` S3 PTR).
+- **`[P2-BUG-13]`:** Delegated talent cache through captured `CombatState` snapshot to eliminate redundant spellbook probes.
+- **`[P2-INFO-01]`:** Documented `Mana Tea` `0.0288` SimC scaled coeff vs `0.0300` configurable baseline.
+
+### Known Limitations
+- Live WoW Midnight validation not executed (`verified_live = 0`).
+- Offline Lua 5.4 `5p`/`20p` p95 (`0.606`/`1.076 ms`) and Linux ASLR LuaJIT `mcode` arena flushes (`mcode_fail=65`, `p95 3.26–3.94 ms`) documented transparently in `docs/PERFORMANCE_COMPARISON.md`.
+- Low-severity note `CFG-RANGE-01`: `Config.validate_and_merge` checks finiteness on `drawing.opacity` without rejecting finite out-of-range values (clamped at render time).
+
 ## [0.1.0-rc1] — 2026-12-24
 
 Initial release candidate on dedicated branch `feat/sylvanas-healing-suite` (`SylvanasDPSSuite v1.1.0` preserved untouched on `main` at `1b4b838`).

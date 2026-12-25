@@ -9,7 +9,7 @@ local Util = require("core/util")
 local M = {}
 
 M.SUITE_NAME    = "SylvanasHealingSuite"
-M.SUITE_VERSION = "0.1.0-rc1"
+M.SUITE_VERSION = "0.2.0"
 M.BUILD_TAG     = "midnight-12.1.7-s2+12.2.0-s3ptr"
 
 M.SEASON_MODES = { "season2_live", "season3_ptr" }

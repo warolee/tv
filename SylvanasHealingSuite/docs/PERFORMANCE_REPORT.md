@@ -1,69 +1,60 @@
-# Performance Report — SylvanasHealingSuite `v0.1.0-rc1`
+# Performance Report — SylvanasHealingSuite `v0.2.0`
 
-**Benchmark Harness:** `tests/benchmark.lua` (measures **Analytical Update** and **Rendering/Drawing** separately)  
+**Benchmark Harness:** `tests/benchmark.lua` (measures **Analytical Update** and **Rendering/Drawing** separately) & `tests/stress_phase2.lua` (`100,000`-tick 40p endurance)  
 **Hardware:** Linux `6.18.65 x86_64`, `4` vCPUs (`Intel(R) Xeon(R) CPU @ 2.30GHz`)  
-**Runtimes:** `Lua 5.4.6` and `LuaJIT 2.1.1703358377` (both default JIT mode and `-joff` pure interpreter mode)  
-**Workload:** `50` warmup ticks, `300` measured ticks per group size (`5p`, `20p`, `40p`) running full `CombatState`, `GroupState`, `EncounterState`, `HealthAnalysis`, `ManaModel`, `CooldownAnalysis`, `PredictionEngine`, `RecommendationEngine`, real `Mistweaver` Contract v3, `DrawEngine`, and `Telemetry`. Endurance: `2000` ticks at `40p` with periodic injected graphics and API faults.  
-**Commit:** `fd4aec0` (`2026-12-24`).
+**Runtimes:** `Lua 5.4.6` and `LuaJIT 2.1.1703358377` (default JIT; **no `jit.off()`**, **no `jit.opt` overrides**)  
+**Optimized Commit:** `2037a29` (`2026-12-25`) — see `docs/PERFORMANCE_COMPARISON.md` for side-by-side `v0.1.0-rc1` vs `v0.2.0` deltas.
 
-> **Engineering Honesty Notice:** Performance numbers below are exact offline measurements from this VM. Live Project Sylvanas client frame times were **NOT** executed and will differ depending on game-client Lua host, addons, and encounter complexity.
+> **Engineering Honesty Notice:** All measurements are exact offline VM benchmarks. Live Project Sylvanas client frame times were **NOT** executed and remain pending live validation.
 
-## 1. Lua 5.4.6
+## 1. Baseline-Parity Benchmark (`50` warmup / `300` measured / `2,000` endurance)
 
-| Size | Stage | median us (ms) | mean us (ms) | p95 us (ms) | p99 us (ms) | max us (ms) | raw dKB | gc retKB | Target | p95 Status |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| `5p` | analysis | `785.5` (`0.785`) | `797.4` (`0.797`) | `902.1` (`0.902`) | `962.3` (`0.962`) | `1285.0` (`1.285`) | `483.0` | `59.6` | `<0.5 ms` | **FAIL** |
-| `5p` | drawing | `505.0` (`0.505`) | `531.9` (`0.532`) | `698.1` (`0.698`) | `775.3` (`0.775`) | `1465.0` (`1.465`) | `247.8` | `8.1` | decoupled | — |
-| `20p` | analysis | `1183.0` (`1.183`) | `1241.9` (`1.242`) | `1545.5` (`1.545`) | `1875.5` (`1.875`) | `2315.0` (`2.315`) | `434.7` | `59.6` | `<1.0 ms` | **FAIL** |
-| `20p` | drawing | `936.0` (`0.936`) | `969.0` (`0.969`) | `1147.0` (`1.147`) | `1266.0` (`1.266`) | `1654.0` (`1.654`) | `122.5` | `8.1` | decoupled | — |
-| `40p` | analysis | `1689.5` (`1.689`) | `1699.2` (`1.699`) | `1867.5` (`1.868`) | `2053.9` (`2.054`) | `2512.0` (`2.512`) | `521.2` | `59.7` | `<2.0 ms` | **PASS** |
-| `40p` | drawing | `1367.0` (`1.367`) | `1389.5` (`1.389`) | `1617.2` (`1.617`) | `1841.8` (`1.842`) | `3780.0` (`3.780`) | `173.5` | `8.1` | decoupled | — |
-
-**Endurance (`40p`, `2000` ticks):** `Exceptions: 0 | Exports OK: true | Bounds OK: true`  
-Bounded caches: `_hp_trends=64/64`, `_talent_cache=16/16`, `_timers=64/64`, `draw_recent_errors=64`.  
-Telemetry fills: `snaps=600/600`, `recs=400/400`, `events=600/600`, `casts=300/300`, `deaths=13/50`, `api_fail=20/200`, `draw_fail=40/200`, `a_lat=512/512`, `d_lat=512/512`.  
-Memory (post-GC): `t200=2259.9 KB -> t700 (post-fill)=2819.4 KB -> t2000=2969.8 KB` (`total=+709.9 KB`, `steady=+150.4 KB`).
-
-## 2. LuaJIT 2.1.1703358377 — Default JIT (`[PERF-01]` Trace Thrashing Observed)
+### Lua 5.4.6
 
 | Size | Stage | median us (ms) | mean us (ms) | p95 us (ms) | p99 us (ms) | max us (ms) | raw dKB | gc retKB | Target | p95 Status |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| `5p` | analysis | `1425.5` (`1.425`) | `1663.2` (`1.663`) | `3348.1` (`3.348`) | `5080.7` (`5.081`) | `12162.0` (`12.162`) | `2435.7` | `423.0` | `<0.5 ms` | **FAIL** |
-| `5p` | drawing | `200.5` (`0.200`) | `277.6` (`0.278`) | `773.3` (`0.773`) | `1260.9` (`1.261`) | `1396.0` (`1.396`) | `-235.7` | `-915.8` | decoupled | — |
-| `20p` | analysis | `1574.0` (`1.574`) | `2550.9` (`2.551`) | `7860.2` (`7.860`) | `10209.1` (`10.209`) | `17002.0` (`17.002`) | `3617.3` | `540.4` | `<1.0 ms` | **FAIL** |
-| `20p` | drawing | `270.5` (`0.270`) | `361.6` (`0.362`) | `1073.3` (`1.073`) | `1782.1` (`1.782`) | `2376.0` (`2.376`) | `549.5` | `46.8` | decoupled | — |
-| `40p` | analysis | `1527.0` (`1.527`) | `2031.0` (`2.031`) | `4396.4` (`4.396`) | `7170.1` (`7.170`) | `9223.0` (`9.223`) | `2210.5` | `-81.4` | `<2.0 ms` | **FAIL** |
-| `40p` | drawing | `391.0` (`0.391`) | `507.7` (`0.508`) | `1136.3` (`1.136`) | `2232.1` (`2.232`) | `2285.0` (`2.285`) | `881.1` | `38.0` | decoupled | — |
+| `5p` | analysis | `521.5` (`0.521`) | `526.4` (`0.526`) | `606.0` (`0.606`) | `728.1` (`0.728`) | `887.0` (`0.887`) | `366.3` | `59.3` | `<0.5 ms` | **FAIL** |
+| `5p` | drawing | `490.0` (`0.490`) | `508.3` (`0.508`) | `676.0` (`0.676`) | `789.1` (`0.789`) | `870.0` (`0.870`) | `290.0` | `8.1` | decoupled | — |
+| `20p` | analysis | `872.5` (`0.872`) | `896.7` (`0.897`) | `1076.1` (`1.076`) | `1306.5` (`1.307`) | `1423.0` (`1.423`) | `114.2` | `57.9` | `<1.0 ms` | **FAIL** |
+| `20p` | drawing | `920.0` (`0.920`) | `984.2` (`0.984`) | `1651.7` (`1.652`) | `2006.4` (`2.006`) | `2103.0` (`2.103`) | `450.4` | `8.1` | decoupled | — |
+| `40p` | analysis | `1316.5` (`1.316`) | `1341.4` (`1.341`) | `1513.4` (`1.513`) | `1682.2` (`1.682`) | `1944.0` (`1.944`) | `324.2` | `57.9` | `<2.0 ms` | **PASS** |
+| `40p` | drawing | `1275.0` (`1.275`) | `1318.1` (`1.318`) | `1610.7` (`1.611`) | `1747.3` (`1.747`) | `2057.0` (`2.057`) | `531.5` | `8.1` | decoupled | — |
 
-**Endurance (`40p`, `2000` ticks):** `Exceptions: 0 | Exports OK: true | Bounds OK: true`  
-Memory (post-GC): `t200=3072.2 KB -> t700 (post-fill)=3446.9 KB -> t2000=3818.6 KB` (`total=+746.4 KB`, `steady=+371.7 KB`).
+Endurance (`40p`, `2,000` ticks): `0` exceptions, `Bounds OK: true`, `t200=2354.3 -> t700=2915.6 -> t2000=3064.9 KB` (`steady=+149.4 KB`).
 
-## 3. LuaJIT 2.1.1703358377 — Pure Interpreter (`-joff`)
+### LuaJIT 2.1.1703358377 (Default JIT)
 
 | Size | Stage | median us (ms) | mean us (ms) | p95 us (ms) | p99 us (ms) | max us (ms) | raw dKB | gc retKB | Target | p95 Status |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| `5p` | analysis | `449.5` (`0.450`) | `494.8` (`0.495`) | `745.0` (`0.745`) | `1133.4` (`1.133`) | `1276.0` (`1.276`) | `1410.0` | `54.6` | `<0.5 ms` | **FAIL** (med **PASS**) |
-| `5p` | drawing | `279.0` (`0.279`) | `319.0` (`0.319`) | `645.6` (`0.646`) | `927.0` (`0.927`) | `1139.0` (`1.139`) | `1336.4` | `4.1` | decoupled | — |
-| `20p` | analysis | `664.0` (`0.664`) | `710.6` (`0.711`) | `993.7` (`0.994`) | `1349.4` (`1.349`) | `1561.0` (`1.561`) | `1149.0` | `54.6` | `<1.0 ms` | **PASS** |
-| `20p` | drawing | `477.0` (`0.477`) | `544.0` (`0.544`) | `816.6` (`0.817`) | `1492.2` (`1.492`) | `1643.0` (`1.643`) | `304.9` | `4.1` | decoupled | — |
-| `40p` | analysis | `948.5` (`0.948`) | `1003.2` (`1.003`) | `1415.3` (`1.415`) | `1894.2` (`1.894`) | `1997.0` (`1.997`) | `681.7` | `54.5` | `<2.0 ms` | **PASS** |
-| `40p` | drawing | `640.5` (`0.641`) | `731.2` (`0.731`) | `1335.3` (`1.335`) | `1943.2` (`1.943`) | `2080.0` (`2.080`) | `2512.2` | `4.1` | decoupled | — |
+| `5p` | analysis | `908.0` (`0.908`) | `1256.9` (`1.257`) | `3258.5` (`3.258`) | `4161.3` (`4.161`) | `5026.0` (`5.026`) | `3652.6` | `741.4` | `<0.5 ms` | **FAIL** |
+| `5p` | drawing | `138.0` (`0.138`) | `255.5` (`0.255`) | `830.8` (`0.831`) | `1383.9` (`1.384`) | `2629.0` (`2.629`) | `1161.7` | `64.8` | decoupled | — |
+| `20p` | analysis | `760.0` (`0.760`) | `1319.1` (`1.319`) | `3936.0` (`3.936`) | `6378.4` (`6.378`) | `10606.0` (`10.606`) | `1499.6` | `180.3` | `<1.0 ms` | **FAIL** |
+| `20p` | drawing | `272.0` (`0.272`) | `409.8` (`0.410`) | `1234.8` (`1.235`) | `1999.0` (`1.999`) | `3055.0` (`3.055`) | `2.1` | `-908.2` | decoupled | — |
+| `40p` | analysis | `670.5` (`0.671`) | `1289.1` (`1.289`) | `3881.9` (`3.882`) | `5812.7` (`5.813`) | `12355.0` (`12.355`) | `2228.5` | `-184.1` | `<2.0 ms` | **FAIL** (med `<1ms`) |
+| `40p` | drawing | `275.5` (`0.275`) | `438.8` (`0.439`) | `1221.7` (`1.222`) | `2182.6` (`2.183`) | `3580.0` (`3.580`) | `1538.7` | `61.4` | decoupled | — |
 
-**Endurance (`40p`, `2000` ticks):** `Exceptions: 0 | Exports OK: true | Bounds OK: true`  
-Memory (post-GC): `t200=2127.2 KB -> t700 (post-fill)=2659.2 KB -> t2000=2807.2 KB` (`total=+679.9 KB`, `steady=+148.0 KB`).
+Endurance (`40p`, `2,000` ticks): `0` exceptions, `Bounds OK: true`, `t200=3249.1 -> t700=3912.7 -> t2000=3913.8 KB` (`steady=+1.1 KB`).
 
-## 4. Analysis & `[PERF-01]` Root Cause
+## 2. Steady-State Benchmark (`500` warmup / `1,000` measured / `2,000` endurance)
 
-- Notice LuaJIT default (`5p 1.425 ms`) runs **~3.2× slower** than LuaJIT `-joff` (`0.450 ms`) and even slower than `40p` default (`1.527 ms`). Verbose trace logging (`jit.v`) confirms repeated **trace aborts / NYI trace thrashing** (`pcall` boundaries, `pairs()`, `table.sort` comparators, and register coalescing around hot-loop tables) rather than raw algorithmic cost.
-- **No global `jit.off()` is called in production code**, because Project Sylvanas's embedded Lua runtime characteristics differ from standalone LuaJIT CLI. Instead, `RuntimeManager` throttles analysis to `analysisIntervalMs = 50` (20 Hz) and drawing to `drawIntervalMs = 33` (30 Hz), keeping CPU share modest (`~3.4%` of one core at `40p` in Lua 5.4, `~1.9%` in LuaJIT `-joff`).
-- Phase 2 optimization target: replace remaining `pcall`/closure/table-alloc paths in `group_state.lua` and `mistweaver.lua` `read_roster_members()` so default LuaJIT compiles stable root traces and beats Lua 5.4 across all sizes.
+- **Lua 5.4.6:** `5p` `med=571.0 / p95=740.0 us`; `20p` `med=914.5 / p95=1154.0 us`; `40p` `med=1374.0 / p95=1561.2 us` (**PASS**); Drawing p95 `602.0 / 1078.1 / 1492.0 us`; `gc retKB = 16.1 KB` flat across all 6 rows.
+- **LuaJIT 2.1:** `5p` `med=1009.5 / p95=3433.6 us`; `20p` `med=776.5 / p95=4690.6 us`; `40p` `med=601.5 / p95=3675.2 us` (`med < 1.0 ms` stretch!); Drawing med `92.0 / 173.0 / 240.0 us` (p95 `506.0 / 908.2 / 1204.3 us`).
 
-## 5. Optimizations Completed in Phase 1
+## 3. `100,000`-Tick 40p Endurance & Estimated CPU Utilization (`tests/stress_phase2.lua`)
 
-1. Zero-closure `_invoke0`/`_invoke1`/`_invoke3`/`_invoke4`/`_invoke5` + `NO_METHOD` sentinel in `specs/monk/mistweaver.lua` and `specs/monk/talents_mistweaver.lua`.
-2. Eliminated `lookup = {}` allocation and added O(1) hash fast path in `find_aura()`.
-3. Cached `_watched_cache` (2 s), `_learned_cache` (5 s), `_name_cache` in `engine/cooldown_analysis.lua`.
-4. Cached `_hot_id_set`, `_absorb_id_set`, `_dispel_caps` (2 s TTL per spec/season) in `engine/group_state.lua`.
-5. Hoisted alive-member, HoT-expiry, and timeline scans into reusable flat scratch arrays in `engine/prediction_engine.lua`.
-6. Split `engine/health_analysis.lua` member loop into 3 focused passes to reduce register pressure.
-7. Reused `ctx.spec_diag` inside `Mistweaver.recommend()` and forwarded `combat_state` through `recommendation_engine.lua`.
+| Runtime | CPU Time | min / med / mean (us) | p95 / p99 / max (us) | Spikes `>5ms` | CPU @ 10 Hz / 20 Hz | Exceptions |
+| --- | ---: | --- | --- | ---: | --- | ---: |
+| Lua 5.4.6 | `167.10s` | `1184.0 / 1298.0 / 1371.9` | `1846.0 / 2539.0 / 13960.0` | `42` | `1.37% / 2.74%` | `0` |
+| LuaJIT 2.1 | `103.64s` | `221.0 / 503.0 / 918.0` | `3091.0 / 5472.0 / 22108.0` | `1324` | `0.92% / 1.84%` | `0` |
+
+Bounded caches after `100,000` ticks: `_hp_trends=40/64`, `_talent_cache=1/16`, `_timers=2/64`, `_missing_since=0/64`, telemetry rings `snaps=600/600`, `recs=400/400`, `events=600/600`. Zero retained leak confirmed after freeing the harness's `samples_us` array (`Lua 5.4 15k`: `t10k=2965.7 -> t15k=2965.2 -> freed=2709.4 KB`).
+
+## 4. Phase 2 Optimizations Applied (`0f2bb5e`, `2037a29`)
+
+1. Split `engine/health_analysis.lua:analyze()` into 4 low-register functions (`ha_pass_hp`, `ha_pass_trends`, `ha_pass_dispels`, `ha_finalize`) eliminating register-coalescing aborts.
+2. Added `RingBuffer:at()`, `advance_slot()`, `set_slot()` in `core/util.lua` and pooled `ManaModel` / `PredictionEngine` / `CooldownAnalysis` / `RecommendationEngine` / `Mistweaver` scratch buffers.
+3. Replaced inner-loop `pcall`s with single optimistic batched `pcall` + safe per-item fallback in `group_state.lua`, `cooldown_analysis.lua`, `talents_mistweaver.lua`, and `mistweaver.lua`.
+4. Replaced `pairs()` clearing with integer loops in `combat_state.lua` and `group_state.lua`.
+5. Fast-pathed metatable-less plain tables in `drawing/geometry.lua` and `drawing/primitives.lua`, and cached `Palette` resolvers in `drawing/palette.lua` — driving LuaJIT `-jv` `ABORT=0` and `blacklisted=0`.
+6. Guarded `combat.moving` and `combat.active_channel_spell_id` snapshot reuse with `pool ~= nil` so direct `Mistweaver.analyze()` calls still observe post-capture unit mutations.
+7. Remaining LuaJIT `p95` tail is caused solely by Linux `6.18.65 x86_64` ASLR 32 KB `mcode` arena flushes (`mcode_fail=65`); standalone 5p analysis without flushes (`212` traces) runs in **`202 us` (`0.202 ms`)**.

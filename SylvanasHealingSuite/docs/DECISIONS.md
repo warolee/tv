@@ -50,3 +50,28 @@
 - **Context:** On Linux LuaJIT 2.1 CLI, default JIT exhibits trace thrashing (`5p 1.425 ms` med vs `0.450 ms` med under `-joff`).
 - **Decision:** Do **not** call `jit.off()` inside production plugin code, because Project Sylvanas's embedded host VM may behave differently from standalone LuaJIT CLI. Report Lua 5.4, LuaJIT default, and LuaJIT `-joff` numbers transparently in `docs/PERFORMANCE_REPORT.md` and target root-trace stability in Phase 2 (`H-17`).
 
+## ADR-009: Seven-Status API Capability Taxonomy (`verified_live = 0`)
+- **Date:** 2026-12-25
+- **Status:** Accepted
+- **Context:** Phase 1 used a single `verified` status, risking confusion between offline stub checks and real live WoW client verification.
+- **Decision:** Split `verified` into `verified_offline` (`5`) and `verified_live` (`0`) in `core/api_capabilities.lua` (`[P2-BUG-11]`), exposing all 7 statuses read-only in Panel 9 (`Panels.render_api_diagnostics`). Offline mock tests never promote entries to `verified_live`.
+
+## ADR-010: Reactive Emergency vs Forecast Confidence Separation (`[P2-BUG-03]`)
+- **Date:** 2026-12-25
+- **Status:** Accepted
+- **Context:** Degraded 5-second forecast confidence (`health_prediction` unavailable, few trend samples) previously pulled down confidence on immediate `0s` reactive emergencies (e.g., Life Cocoon on a critically injured tank).
+- **Decision:** Keep reactive `0s` emergencies at their native reactive confidence while clamping forecast-driven holds/pre-ramps to `prediction.primary.confidence`.
+
+## ADR-011: Zero-`jit.off()` Hot-Path Pooling & Batched Optimistic `pcall` Boundaries (`[PERF-01]`)
+- **Date:** 2026-12-25
+- **Status:** Accepted
+- **Context:** Profiling revealed register-coalescing aborts in `health_analysis.lua`, `4,005` trace blacklists in `drawing/primitives.lua`, inner-loop `pcall` overhead, and heavy per-tick table allocation across engines and `mistweaver.lua`.
+- **Decision:** Refactor hot paths with low-register splits, pooled scratch tables (`_POOLED_DIAG`, `RingBuffer:at()`), single optimistic batched `pcall`s with per-item safe fallback, integer array clearing, plain-table fast paths in `geometry.lua`/`primitives.lua`, and cached `palette.lua` resolvers — preserving all defensive checks and never calling `jit.off()` or altering `jit.opt`.
+
+## ADR-012: Guard `combat` Snapshot Reuse Behind `pool ~= nil` (`M.recommend` vs `M.analyze`)
+- **Date:** 2026-12-25
+- **Status:** Accepted
+- **Context:** `Mistweaver.recommend()` runs on the hot path directly after `CombatState:capture()` with `pool = _POOLED_DIAG`, whereas external callers and unit tests calling `Mistweaver.analyze(ctx)` may mutate unit state (`_channel_id`, `_moving`) after snapshot capture.
+- **Decision:** Trust `combat.moving` and `combat.active_channel_spell_id` directly when `pool ~= nil` (avoiding redundant `pcall`s in steady-state ticks), while still polling the player unit on the public `M.analyze()` (`pool == nil`) path whenever the snapshot does not report them active.
+
+

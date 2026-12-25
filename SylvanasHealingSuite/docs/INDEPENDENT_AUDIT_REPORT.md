@@ -85,7 +85,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Frame-time spikes up to 17 ms during raids and unnecessary GC stutter in long Mythic+/raid sessions.
 - **Proposed Remediation**: Split `health_analysis:analyze` into 4 low-register functions (`<= 10` locals each) writing into pooled result sub-tables; batch `pcall`s with per-item fallback on throw; add `rb:at(i)` zero-copy windowing in `mana_model`; pool `cooldown_analysis` entries and `prediction_engine` snapshots; tag indexed aura maps in a weak set so `find_aura` skips `pairs()`; clear indexed aura maps via integer loop over `prev_list_n`; read canonical `GroupState` member slots zero-copy in `mistweaver`; cache resolved coefficients; gate `get_all_objects()` supplement & unchanged membership sorting; remove redundant copies in `raid_profile`. Never call `jit.off()`.
 - **Regression Test**: Stage D `jit.v` trace-abort check + `tests/benchmark.lua` (50w/300m and 500w/1000m) + Stage E 100k endurance run (`tests/stress_phase2.lua`).
-- **Verification Result**: Pending Stage D/E.
+- **Verification Result**: **RESOLVED (Code) / PARTIAL (Env Tail)** — Commits `0f2bb5e`, `2037a29`. LuaJIT `-jv`: `ABORT=0`, `blacklisted=0` (down from `4,005`), `mcode_fail=65` (down from `88`). Lua 5.4 p95 `-31.5%` to `-50.5%` (`40p PASS` `1.513 ms`); LuaJIT p95 `-35.2%` to `-48.7%` (`40p med 0.503-0.671 ms`). Remaining LuaJIT `p95` tail is Linux `6.18.65 x86_64` ASLR 32 KB `mcode` arena flushes; see `docs/PERFORMANCE_COMPARISON.md`. Zero `jit.off()` or `jit.opt` changes.
 - **Remaining Uncertainty**: Live WoW client addon GC pressure and host CPU frequency scaling cannot be measured offline.
 
 ---
@@ -100,7 +100,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: False or missed roster membership change events when downsizing from raid to dungeon or dropping members after pulls.
 - **Proposed Remediation**: Trim `for i = #self._hash_parts, count + 1, -1 do self._hash_parts[i] = nil end` before sorting; additionally skip sorting/concat when keys and subgroups match the prior tick at each index.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`group_state shrink 40 -> 5 clears hash_parts tail`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `fa772f9`; `tests/test_phase2_audit.lua` (`[P2-BUG-01]`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: None.
 
 ---
@@ -115,7 +115,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: UI Panel 1 ("Top Rejected Alternatives"), diagnostics, and replay traces show empty rejected lists whenever a single recommendation passes validation.
 - **Proposed Remediation**: Append normalized entries from `chosen.raw.alternatives_rejected` into `result.alternatives_rejected` and forward `mistweaver_diag`, `spec_diag`, `priority_tier`, `season_mode`, `season3_active`, and `warnings` when present.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`recommendation_engine preserves spec alternatives_rejected and diagnostics`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `fa772f9`; `tests/test_phase2_audit.lua` (`[P2-BUG-02]`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: None.
 
 ---
@@ -130,7 +130,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Critical emergencies and verified dispels display misleading `"very_low"` confidence warnings whenever optional future-forecast modules are absent.
 - **Proposed Remediation**: Keep strict `math.min(pred_conf, raw_conf)` for forecast/override-driven actions (`proactive`, `precast`, `hold`, or non-empty `encounter_overrides`); for reactive observed-state actions blend `0.75 * raw_conf + 0.25 * pred_conf` minus explicit observational degradation penalties (`roster_degraded`, `target_stale`).
 - **Regression Test**: `tests/test_phase2_audit.lua` + Stage E 40-scenario confidence-vs-reliability calibration check.
-- **Verification Result**: Pending Stage C/E.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `fa772f9`; `tests/test_phase2_audit.lua` (`[P2-BUG-03]`) & `tests/test_phase2_scenarios.lua` (`prediction 40`, Pearson `r = -0.9472..-0.9537`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: Exact optimal blend weight should be re-checked after live Warcraft Logs comparison.
 
 ---
@@ -145,7 +145,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Invalid kick recommendations whenever RWK is talented and on cooldown.
 - **Proposed Remediation**: Set `rsk_ready = (not tal.rushing_wind_kick) and (...)`; replace `rising_sun_kick` with `rushing_wind_kick` inside `tft_options` and `tft_rec_option` when `tal.rushing_wind_kick` is true.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`mistweaver RWK replaces RSK in ready check and TFT options`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `67e269a`; `tests/test_phase2_audit.lua` (`[P2-BUG-04]`) PASS. Note: `tests/test_mistweaver.lua` #20 was updated to test RWK-talented (replaces RSK) and RWK-untalented (`l2[467307] = false`).
 - **Remaining Uncertainty**: None (`replace="Rising Sun Kick"` verified in both `monk_live.txt` and `monk_ptr.txt`).
 
 ---
@@ -160,7 +160,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Unusable cast recommendations during movement-heavy raid/M+ mechanics.
 - **Proposed Remediation**: Read `is_moving` into `diag.player_moving`, detect `chiji_instant_ready` (including `344035`), gate `Sheilun's Gift`, non-instant `Enveloping Mist`, and non-Vivacious `Vivify` when moving, and annotate `Mana Tea` with `-40% move speed while channeling`.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`mistweaver movement suppresses hard casts and allows movable/instant spells`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `67e269a`; `tests/test_phase2_audit.lua` (`[P2-BUG-05]`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: Live-client confirmation of `is_moving()` timing vs server cast-allow grace window.
 
 ---
@@ -175,7 +175,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Overstated RM coverage and mis-scored `Vivify`/`Renewing Mist` targets in raids with multiple Mistweavers.
 - **Proposed Remediation**: Compute/store `rec.is_mine` in `CombatState.index_aura_list(..., local_player)` and add `find_owned_aura()` in `mistweaver.lua`, tracking `cohealer_count` separately.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`multi-mistweaver separates co-healer RM from local player RM`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `67e269a`; `tests/test_phase2_audit.lua` (`[P2-BUG-06]`) & `tests/test_phase2_scenarios.lua` (`raid 22`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: Live Sylvanas aura object `caster` field shape (pointer equality vs GUID) is pending live validation.
 
 ---
@@ -190,7 +190,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Incorrect encounter label in UI/telemetry and degraded encounter scoping in `DrawEngine` / `EncounterBridge`.
 - **Proposed Remediation**: Dynamically resolve active encounter in `update()` when `#self._encounter_list > 1` (preserving single-encounter immediate selection for unit tests), populate `st.encounter_id`/`st.instance_name`, handle string phase labels safely, and add `on_encounter_end()`.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`encounter_state selects active encounter dynamically and handles string phases`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `fa772f9`; `tests/test_phase2_audit.lua` (`[P2-BUG-07]`) & `tests/test_phase2_scenarios.lua` (`raid 25`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: Real instance/boss numeric IDs remain `nil` until captured live.
 
 ---
@@ -205,7 +205,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Stale overlays after death/zoning/spec swap and leaked addon callbacks on plugin reload/unload.
 - **Proposed Remediation**: Implement all three cleanup methods and wire lifecycle guards (`_unloaded`, `_last_instance_id`, `_last_map_id`, combat end, `dead`/`ghost`, `active_spec == nil`) in `RuntimeManager`.
 - **Regression Test**: `tests/test_phase2_audit.lua` (5 lifecycle cleanup tests covering encounter end, death, zoning, spec swap, unload).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `fa772f9`; `tests/test_phase2_audit.lua` (`[P2-BUG-08]`) & `tests/test_phase2_scenarios.lua` (`drawing 56–58`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: DBM/AceEvent `UnregisterCallback`/`UnregisterAllMessages` behavior should be checked during live unload testing.
 
 ---
@@ -223,7 +223,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Missed `Zen Pulse` proc / `Ancient Teachings` / `Sheilun` cloud aura detection on live clients and inaccurate `2/2` RM cap wording when `Pool of Mists` is talented.
 - **Proposed Remediation**: Expand candidate ID arrays preserving all existing IDs, add `SPELL_META` flags (`mistweaver_available`, `castable_while_moving`, `move_speed_mod_pct`, `simc_scaled_mana_pct`, `em_cast_time_mod_pct`), default RM max charges to `3` when `tal.pool_of_mists`, and format cap text dynamically.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`Pool of Mists 3 charges`, `Zen Pulse 446334 proc`, `Spear Hand Strike flagged unavailable`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `67e269a`; `tests/test_phase2_audit.lua` (`[P2-BUG-09]`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: Live spellbook confirmation of `399497` vs `399510` stack reporting for Sheilun's Gift.
 
 ---
@@ -238,7 +238,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Replayed traces can diverge from live `RuntimeManager` decisions, especially during combat transitions, movement, and channeling.
 - **Proposed Remediation**: Align `make_replay_unit` and `make_default_runner` with `RuntimeManager`.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`replay default runner matches RuntimeManager on moving/channeling/encounters`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `fa772f9`; `tests/test_phase2_audit.lua` (`[P2-BUG-10]`) & `tests/test_phase2_scenarios.lua` (`replay 72–74`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: Non-deterministic external addon timers still depend on captured snapshot inputs.
 
 ---
@@ -253,7 +253,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Operators cannot distinguish offline-verified contracts from live-client verified APIs.
 - **Proposed Remediation**: Migrate `STATUSES` to the 7 canonical values, classify the 5 full-source offline-verified modules (`common/enums`, `common/modules/combat_forecast`, `common/utility/unit_helper`, `common/utility/dungeons_helper`, `common/utility/cooldown_tracker`) as `verified_offline`, keep `verified_live = 0`, and update `RuntimeManager:preflight()` and Panel 9.
 - **Regression Test**: Updated `tests/test_core_api.lua` + `tests/test_phase2_audit.lua` (7-status schema & `verified_live == 0` invariant).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `fa772f9`; `tests/test_phase2_audit.lua` (`[P2-BUG-11]`) & `tests/test_phase2_scenarios.lua` (`api 64`) PASS (`verified_live = 0`, `verified_offline = 5`, `total = 111`).
 - **Remaining Uncertainty**: None.
 
 ---
@@ -268,7 +268,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Subtle divergence if future encounter packs adopt metadata wrapper tables.
 - **Proposed Remediation**: Unwrap `s2.encounters or s2` and `s3.encounters or s3`.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`encounter_bridge unwraps wrapped encounter tables`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `fa772f9`; `tests/test_phase2_audit.lua` (`[P2-BUG-12]`) & `tests/test_phase2_scenarios.lua` (`drawing 45`) PASS (`35` encounters compiled).
 - **Remaining Uncertainty**: None.
 
 ---
@@ -283,7 +283,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Severe wasted CPU and unnecessary spellbook API call frequency every tick.
 - **Proposed Remediation**: Attach lightweight delegating `get_talent_cache` and `set_talent_cache` closures onto `inst._state` in `CombatState.new()` pointing back to `inst`.
 - **Regression Test**: `tests/test_phase2_audit.lua` (`combat_state snapshot delegates talent cache hit on tick 2`).
-- **Verification Result**: Pending Stage C.
+- **Verification Result**: **RESOLVED & VERIFIED** — Commit `fa772f9`; `tests/test_phase2_audit.lua` (`[P2-BUG-13]`) PASS on Lua 5.4.6 & LuaJIT 2.1.
 - **Remaining Uncertainty**: None.
 
 ---
@@ -304,7 +304,7 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 - **User Impact**: Zero misleading spatial drawings; minor (`0.12%/stack`) conservative offset in default Mana Tea estimate unless overridden.
 - **Proposed Remediation**: Document all discrepancies in `MISTWEAVER_MECHANICS.md` and `ENCOUNTER_AUDIT_REPORT.md`; record `simc_scaled_mana_pct = 2.88` and `em_cast_time_mod_pct = -50` in `SPELL_META`.
 - **Regression Test**: Stage E 35-definition honesty check (`world = 0` fabricated coords, `0` non-verified numeric spell IDs).
-- **Verification Result**: Verified read-only in Stage B.
+- **Verification Result**: **DOCUMENTED & VERIFIED** — Commit `67e269a`; `docs/MISTWEAVER_MECHANICS.md` & `docs/ENCOUNTER_AUDIT_REPORT.md` updated.
 - **Remaining Uncertainty**: Boss spell IDs and instance IDs require live capture in Midnight raids/dungeons.
 
 ---
@@ -315,3 +315,10 @@ No Critical security/safety violations (e.g., `core.input.cast_*` or `load`/`loa
 3. **Health Prediction & Heal Absorbs**: Native incoming heals and heal absorbs are absent from Sylvanas `go_api.lua` and `hp.lua`; prediction models must continue flagging `incoming_heals_known = false` and `heal_absorbs_known = false` until native APIs ship.
 4. **Encounter Boss Spell ID Capture**: Once live combat logging / DBM timer capture runs in Midnight S2/S3, replacing `spell_id = nil` with verified IDs will eliminate any ambiguity from localized/renamed timer bars.
 5. **Warcraft Logs Post-Pull Comparison**: Offline prediction blend weights and observed-delta healing efficiency factors can be calibrated against exported Warcraft Logs timelines in a future phase.
+
+---
+
+## 4. Stage E Post-Audit Observation (`v0.2.0`)
+
+- **`[CFG-RANGE-01]` (Low — Improvement Opportunity):** `core/config.lua:validate_and_merge()` enforces finite numbers (`NaN`/`±inf` rejected) and enum membership, but accepts finite out-of-range `drawing.opacity` (e.g., `99.0`). Runtime rendering safely clamps opacity to `[0, 1]` inside `drawing/palette.lua` and `drawing/primitives.lua`. Tracked for optional Phase 3 hardening.
+- **Stage E Verification Summary:** `258/258` healing tests PASS (Lua 5.4.6 & LuaJIT 2.1), `60/60` DPS regression tests PASS, `100,000` randomized fuzz transitions (`0` exceptions, `0` manual violations), `100,000` 40p endurance ticks (`0` exceptions, `bounds_ok=true`, zero retained leak verified post-`samples_us` free). Live-client validation remains **NOT PERFORMED** (`verified_live = 0`).

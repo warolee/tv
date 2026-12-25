@@ -1,4 +1,4 @@
-# Encounter Drawing & Visualization Engine — SylvanasHealingSuite
+# Encounter Drawing & Visualization Engine — SylvanasHealingSuite `v0.2.0`
 
 **Modules:** `drawing/geometry.lua`, `drawing/palette.lua`, `drawing/primitives.lua`, `drawing/encounter_schema.lua`, `drawing/encounter_bridge.lua`, `drawing/draw_engine.lua`.
 
@@ -40,3 +40,10 @@ Unknown preset names safely fall back to `default`.
 - **Accurate HoT Ring Status:** `draw_engine.lua:hot_status()` checks positive `hot_min_remaining > 0` and `hot_count > 0`, rendering `hot_missing` rather than false `hot_expiring` on un-HoTed members (`[BUG-11]` fix).
 - **Budget & Rate Control:** Enforces `maxPrimitivesPerFrame` (setting `truncated = true`), `drawIntervalMs = 33` (decoupled from `analysisIntervalMs = 50`), and configurable toggles (`enabled`, `showWorldMarkers`, `showScreenMarkers`, `showRangeIndicators`, `showTimeline`, `showGroupPositions`, `showHotCoverage`, `showExperimental`).
 - **Fault Isolation:** Every primitive call and `draw_engine:render()` frame runs inside `pcall`. Errors are recorded in a bounded ring (`_recent_errors <= 64`) and telemetry `draw_failures`, and **never** interrupt, stall, or clear healing recommendations.
+
+## 5. Phase 2 Optimizations & Lifecycle Cleanup (`v0.2.0`)
+
+- **Metatable-less Plain Table Fast Paths:** `geometry.lua` (`try_xyz`/`xyz`) and `primitives.lua` (`has_valid_2d`/`has_valid_3d`/`get_fn`/`to_color`) plus hoisted `construct_vec2`/`construct_vec3`/`construct_color` eliminate `pcall`-heavy metatable probing on plain coordinate/color tables, reducing LuaJIT trace blacklists from **`4,005`** (`3,979` at `primitives.lua:21`, `26` at `primitives.lua:34`) to **`0`**.
+- **Cached Palette Resolvers:** `drawing/palette.lua` caches resolvers by preset name and opacity in `RESOLVER_CACHE`, removing per-frame closure allocations.
+- **Deterministic Cleanup (`[P2-BUG-08]`):** `DrawEngine:clear()` is triggered automatically on encounter end, player death (`player_dead`), zoning, spec swap (`inactive_spec`), and plugin unload (`on_unload()`).
+- **35-Definition Audit:** See `docs/ENCOUNTER_AUDIT_REPORT.md`.

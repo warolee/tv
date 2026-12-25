@@ -1,5 +1,5 @@
 --[[ SylvanasHealingSuite — main.lua
-     Project Sylvanas plugin entry point (v0.1.0-rc1).
+     Project Sylvanas plugin entry point (v0.2.0).
      Strictly informational / manual-control only (ZERO cast execution).
      Wires RuntimeManager, Astro Custom UI, HUD, BW/DBM bridges, and callbacks. ]]
 
