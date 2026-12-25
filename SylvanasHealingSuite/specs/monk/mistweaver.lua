@@ -289,7 +289,34 @@ function M.validate_config(spec_cfg)
 end
 
 local _CACHED_COEFFS_S2, _CACHED_META_S2 = nil, nil
-local _CACHED_COEFFS_S3, _CACHED_META_S3 = nil, nil
+local _CACHED_COEFFS_S3, _CACHED_META_S3, _CACHED_S3_SIG = nil, nil, nil
+
+local _S3_FLAG_NAMES = {
+  "pve_healing_tuning_15pct",
+  "resplendent_mist_missing_hp_scaling",
+  "refreshment_3_stacks",
+  "mana_tea_channel_speed_20pct",
+  "energizing_brew_40pct",
+  "moh_vitality_cap_300pct",
+  "moh_purified_spirit_tft_expel",
+  "spiritfont_no_transfer",
+  "mid3_void_cocoon_2pc",
+  "mid3_void_shatter_4pc",
+}
+
+local function s3_flags_sig()
+  local ff = Season3.FEATURE_FLAGS
+  if type(ff) ~= "table" then return 0 end
+  local mask = 0
+  local bit = 1
+  for i = 1, #_S3_FLAG_NAMES do
+    if ff[_S3_FLAG_NAMES[i]] == true then
+      mask = mask + bit
+    end
+    bit = bit * 2
+  end
+  return mask
+end
 
 local function has_coeff_overrides(cfg)
   if type(cfg) ~= "table" then return false end
@@ -306,9 +333,11 @@ function M.resolve_effective_coefficients(cfg)
   local s3_active = Season3.is_active(cfg)
   if not has_coeff_overrides(cfg) then
     if s3_active then
-      if _CACHED_COEFFS_S3 == nil then
+      local sig = s3_flags_sig()
+      if _CACHED_COEFFS_S3 == nil or _CACHED_S3_SIG ~= sig then
         local base = Spells.copy_default_coefficients()
         _CACHED_COEFFS_S3, _CACHED_META_S3 = Season3.apply_coefficients(base, cfg)
+        _CACHED_S3_SIG = sig
       end
       return _CACHED_COEFFS_S3, "season3_ptr", _CACHED_META_S3
     else
@@ -654,7 +683,7 @@ local function read_mana_state(player, cs, ctx)
   return mana, max_mana, mana_pct
 end
 
-local function read_spell_cd(adapter, cs, spell_id, key)
+local function read_spell_cd(adapter, cs, spell_id, key, cds_by_id)
   if type(cs) == "table" and type(cs.cooldowns) == "table" then
     local entry = cs.cooldowns[key]
     if entry == nil then
@@ -668,6 +697,12 @@ local function read_spell_cd(adapter, cs, spell_id, key)
       return math.max(0, entry)
     end
   end
+  if cds_by_id ~= nil then
+    local ce = cds_by_id[spell_id]
+    if ce ~= nil and is_finite(ce.remaining_cd) then
+      return math.max(0, ce.remaining_cd)
+    end
+  end
   if adapter ~= nil then
     local rem = safe_call1(adapter, "get_spell_cooldown", spell_id, 0)
     if is_finite(rem) then
@@ -677,7 +712,7 @@ local function read_spell_cd(adapter, cs, spell_id, key)
   return 0
 end
 
-local function read_spell_charges(adapter, cs, spell_id, key, default_max)
+local function read_spell_charges(adapter, cs, spell_id, key, default_max, cds_by_id)
   if type(cs) == "table" and type(cs.cooldowns) == "table" then
     local entry = cs.cooldowns[key]
     if entry == nil then entry = cs.cooldowns[spell_id] end
@@ -685,6 +720,13 @@ local function read_spell_charges(adapter, cs, spell_id, key, default_max)
       local mx = default_max
       if is_finite(entry.max_charges) then mx = entry.max_charges end
       return entry.charges, mx
+    end
+  end
+  if cds_by_id ~= nil then
+    local ce = cds_by_id[spell_id]
+    if ce ~= nil and is_finite(ce.charges) then
+      local mx = (is_finite(ce.max_charges) and ce.max_charges > 0) and ce.max_charges or default_max
+      return ce.charges, mx
     end
   end
   if type(adapter) == "table" or type(adapter) == "userdata" then
@@ -695,30 +737,46 @@ local function read_spell_charges(adapter, cs, spell_id, key, default_max)
       return cur, m
     end
   end
-  local rem = read_spell_cd(adapter, cs, spell_id, key)
+  local rem = read_spell_cd(adapter, cs, spell_id, key, cds_by_id)
   if rem <= 0.1 then
     return default_max or 1, default_max or 1
   end
   return 0, default_max or 1
 end
 
+local function read_rotational_cds_fast(adapter, out)
+  local get_cd = adapter.get_spell_cooldown
+  out.jfs = get_cd(adapter, Spells.SPELLS.JADEFIRE_STOMP[1])
+  out.rsk = get_cd(adapter, Spells.SPELLS.RISING_SUN_KICK[1])
+  out.rwk = get_cd(adapter, Spells.SPELLS.RUSHING_WIND_KICK[1])
+  out.bok = get_cd(adapter, Spells.SPELLS.BLACKOUT_KICK[1])
+end
+
+local _ROT_CDS_SCRATCH = {}
+
 local function read_roster_members(ctx, cs, adapter)
+  local roster_tbl = nil
   local raw = nil
   if type(ctx) == "table" then
     if type(ctx.roster) == "table" then
-      raw = ctx.roster.members or ctx.roster
+      roster_tbl = ctx.roster
+      raw = roster_tbl.members or roster_tbl
     elseif type(ctx.group_state) == "table" then
       if type(ctx.group_state.roster) == "table" then
-        raw = ctx.group_state.roster.members or ctx.group_state.roster
+        roster_tbl = ctx.group_state.roster
+        raw = roster_tbl.members or roster_tbl
       elseif type(ctx.group_state.members) == "table" then
+        roster_tbl = ctx.group_state
         raw = ctx.group_state.members
       end
     elseif type(ctx.group) == "table" then
-      raw = ctx.group.members or ctx.group
+      roster_tbl = ctx.group
+      raw = roster_tbl.members or roster_tbl
     end
   end
   if raw == nil and type(cs) == "table" and type(cs.roster) == "table" then
-    raw = cs.roster.members or cs.roster
+    roster_tbl = cs.roster
+    raw = roster_tbl.members or roster_tbl
   end
   if raw == nil and (type(adapter) == "table" or type(adapter) == "userdata") then
     local p = safe_call0(adapter, "get_local_player", nil)
@@ -730,6 +788,14 @@ local function read_roster_members(ctx, cs, adapter)
   end
   if type(raw) ~= "table" then
     return {}
+  end
+
+  -- Zero-copy fast path for canonical GroupState rosters (members already normalized with alive & effective_hp_pct)
+  if type(roster_tbl) == "table" and type(roster_tbl.by_key) == "table" and type(roster_tbl.members) == "table" and raw == roster_tbl.members then
+    local n = #raw
+    if n == 0 or (type(raw[1]) == "table" and raw[1].alive ~= nil and raw[1].effective_hp_pct ~= nil) then
+      return raw
+    end
   end
 
   local out = {}
@@ -819,15 +885,16 @@ local function read_melee_enemy(ctx, cs, adapter, player)
     local dist = is_finite(ctx.enemy_dist) and ctx.enemy_dist or 5.0
     return ctx.enemy_target, dist <= 6.5, dist <= 12.0, 1
   end
+  local combat = (type(ctx) == "table" and type(ctx.combat) == "table") and ctx.combat or nil
   local enemies = nil
   if type(ctx) == "table" and type(ctx.enemies) == "table" then
     enemies = ctx.enemies
-  elseif type(ctx) == "table" and type(ctx.combat) == "table" and type(ctx.combat.enemies) == "table" then
-    enemies = ctx.combat.enemies
+  elseif combat ~= nil and type(combat.enemies) == "table" then
+    enemies = combat.enemies
   elseif type(cs) == "table" and type(cs.enemies) == "table" then
     enemies = cs.enemies
   elseif type(adapter) == "table" or type(adapter) == "userdata" then
-    local pos = player and safe_call0(player, "get_position", nil) or nil
+    local pos = (combat and combat.pos) or (type(cs) == "table" and cs.pos) or (player and safe_call0(player, "get_position", nil)) or nil
     local ok, list = pcall(_invoke4, adapter, "get_enemy_list_around", pos, 30, false, false)
     if ok and list ~= NO_METHOD and type(list) == "table" then
       enemies = list
@@ -836,14 +903,21 @@ local function read_melee_enemy(ctx, cs, adapter, player)
   if type(enemies) ~= "table" or #enemies == 0 then
     return nil, false, false, 0
   end
-  local ppos = player and safe_call0(player, "get_position", nil) or nil
+  local e_n = #enemies
+  if combat ~= nil and combat.target ~= nil and combat.target_valid == true and combat.target_hostile == true
+      and is_finite(combat.target_dist) and e_n == 1 and enemies[1] == combat.target then
+    return combat.target, combat.target_dist <= 6.5, combat.target_dist <= 12.0, 1
+  end
+  local ppos = (combat and combat.pos) or (type(cs) == "table" and cs.pos) or (player and safe_call0(player, "get_position", nil)) or nil
   local best = enemies[1]
   local best_dist = 999
-  for i = 1, #enemies do
+  for i = 1, e_n do
     local e = enemies[i]
     local d = 999
     if type(e) == "table" and is_finite(e.dist) then
       d = e.dist
+    elseif combat ~= nil and e == combat.target and is_finite(combat.target_dist) then
+      d = combat.target_dist
     elseif ppos and e ~= nil then
       local epos = safe_call0(e, "get_position", nil)
       if type(epos) == "table" then
@@ -862,7 +936,7 @@ local function read_melee_enemy(ctx, cs, adapter, player)
   if type(best) == "table" and best.unit ~= nil then
     target_unit = best.unit
   end
-  return target_unit, best_dist <= 6.5, best_dist <= 12.0, #enemies
+  return target_unit, best_dist <= 6.5, best_dist <= 12.0, e_n
 end
 
 local function read_vitality_pool(player_buffs, cs, ctx)
@@ -881,7 +955,7 @@ local function read_vitality_pool(player_buffs, cs, ctx)
   return 0
 end
 
-local function read_sheilun_clouds(adapter, player_buffs, cs, ctx)
+local function read_sheilun_clouds(adapter, player_buffs, cs, ctx, cds_by_id)
   if type(ctx) == "table" and is_finite(ctx.sheilun_clouds) then
     return math.max(0, math.floor(ctx.sheilun_clouds))
   end
@@ -891,6 +965,12 @@ local function read_sheilun_clouds(adapter, player_buffs, cs, ctx)
   local aura, _, stacks = find_aura(player_buffs, Spells.BUFFS.SHEILUN_CLOUDS, 0)
   if aura then
     return stacks
+  end
+  if cds_by_id ~= nil then
+    local ce = cds_by_id[Spells.SPELLS.SHEILUNS_GIFT[1]]
+    if ce ~= nil and is_finite(ce.charges) and ce.charges >= 0 then
+      return math.floor(ce.charges)
+    end
   end
   if type(adapter) == "table" or type(adapter) == "userdata" then
     local ok, cur = pcall(_invoke1, adapter, "get_spell_charges", Spells.SPELLS.SHEILUNS_GIFT[1])
@@ -968,38 +1048,43 @@ M.mana_model_hooks = {
     return mx * (pct / 100)
   end,
 
-  regen_potential = function(combat, _prev_state, cfg)
-    local buffs = nil
-    local max_mana = 100000
-    if type(combat) == "table" then
-      if type(combat.player_buffs) == "table" then
-        buffs = combat.player_buffs
-      elseif type(combat.buffs) == "table" then
-        buffs = combat.buffs
-      elseif type(combat.player) == "table" and type(combat.player.buffs) == "table" then
-        buffs = combat.player.buffs
+  regen_potential = (function()
+    local zero_regen = { mana = 0, pct = 0, label = "Mana Tea (0)" }
+    local regen_labels = {}
+    for i = 1, 20 do regen_labels[i] = "Mana Tea (" .. tostring(i) .. ")" end
+    local regen_out = { mana = 0, pct = 0, label = "" }
+    return function(combat, _prev_state, cfg)
+      local buffs = nil
+      local max_mana = 100000
+      if type(combat) == "table" then
+        if type(combat.player_buffs) == "table" then
+          buffs = combat.player_buffs
+        elseif type(combat.buffs) == "table" then
+          buffs = combat.buffs
+        elseif type(combat.player) == "table" and type(combat.player.buffs) == "table" then
+          buffs = combat.player.buffs
+        end
+        if is_finite(combat.max_mana) and combat.max_mana > 0 then
+          max_mana = combat.max_mana
+        elseif type(combat.player) == "table" and is_finite(combat.player.max_mana) and combat.player.max_mana > 0 then
+          max_mana = combat.player.max_mana
+        end
       end
-      if is_finite(combat.max_mana) and combat.max_mana > 0 then
-        max_mana = combat.max_mana
-      elseif type(combat.player) == "table" and is_finite(combat.player.max_mana) and combat.player.max_mana > 0 then
-        max_mana = combat.player.max_mana
+      local _, _, stacks = find_aura(buffs, Spells.BUFFS.MANA_TEA_STACKS, 0)
+      if stacks <= 0 then
+        return zero_regen
       end
+      local coeffs = M.resolve_effective_coefficients(cfg)
+      local st_n = math.floor(stacks)
+      local per_stack = max_mana * (coeffs.mana_tea_base_mana_restore_pct or 0.03)
+      local total = per_stack * st_n
+      if not is_finite(total) then total = 0 end
+      regen_out.mana = total
+      regen_out.pct = (max_mana > 0) and ((total / max_mana) * 100) or 0
+      regen_out.label = regen_labels[st_n] or ("Mana Tea (" .. tostring(st_n) .. ")")
+      return regen_out
     end
-    local _, _, stacks = find_aura(buffs, Spells.BUFFS.MANA_TEA_STACKS, 0)
-    if stacks <= 0 then
-      return { mana = 0, pct = 0, label = "Mana Tea (0)" }
-    end
-    local ret = M.mana_model_hooks.estimate_mana_tea_return({
-      mana_tea_stacks = stacks,
-      max_mana = max_mana,
-    }, cfg)
-    local total = is_finite(ret.total_mana) and ret.total_mana or 0
-    return {
-      mana = total,
-      pct = (max_mana > 0) and ((total / max_mana) * 100) or 0,
-      label = "Mana Tea (" .. tostring(stacks) .. ")",
-    }
-  end,
+  end)(),
 }
 
 M.combat_state_hooks = {
@@ -1036,8 +1121,43 @@ M.resource_model = {
 }
 
 --- Compute full Mistweaver diagnostic state for the current tick.
-function M.analyze(ctx)
+local function make_pooled_diag()
+  return {
+    rm_coverage = {},
+    vivify_cleave_value = {},
+    enveloping_mist_state = {},
+    soothing_mist_state = {},
+    essence_font = {
+      applicable = false,
+      removed_in = "11.0.0",
+      ids = Spells.REMOVED_SPELLS.ESSENCE_FONT.ids,
+      note = Spells.REMOVED_SPELLS.ESSENCE_FONT.note,
+    },
+    sheilun_clouds = {},
+    tft_empowerments = {},
+    tft_options = {},
+    celestials = {},
+    fistweaving = {},
+    mastery_gust_value = {},
+    mana_tea_efficiency = {},
+    dispel_candidates = {},
+    warnings = {},
+  }
+end
+
+local _TFT_OPT_RM = { key = "renewing_mist", spell_id = 115151, effect = "+10s duration (spreads RM cleave)" }
+local _TFT_OPT_EM = { key = "enveloping_mist", spell_id = 124682, effect = "Instant cast + immediate burst heal" }
+local _TFT_OPT_RWK = { key = "rushing_wind_kick", spell_id = 467307, effect = "Empowered cone burst heal + CDR (replaces RSK)" }
+local _TFT_OPT_RSK = { key = "rising_sun_kick", spell_id = 107428, effect = "-9s cooldown (extra fistweaving / Rapid Diffusion)" }
+local _TFT_OPT_VC = { key = "void_cocoon_synergy", spell_id = Spells.TIER_SETS.MID3_VOID_COCOON_PTR, effect = "PTR MID3: Zen Pulse -5s TFT CD & Void Cocoon uptime" }
+
+local _POOLED_DIAG = make_pooled_diag()
+
+local function analyze_impl(ctx, pool)
   local adapter, cs, cfg, now = get_ctx_parts(ctx)
+  local combat = (type(ctx) == "table" and type(ctx.combat) == "table") and ctx.combat or nil
+  local cds_by_id = (type(ctx) == "table" and type(ctx.cooldowns) == "table" and type(ctx.cooldowns.by_id) == "table")
+    and ctx.cooldowns.by_id or nil
   local spec_cfg = get_spec_cfg(cfg)
   local profile, active_profile = get_profile_cfg(cfg, ctx)
   local coeffs, coeff_source, s3_meta = M.resolve_effective_coefficients(cfg)
@@ -1076,7 +1196,13 @@ function M.analyze(ctx)
   local best_vivify_score = -1
   local best_em_target = nil
   local best_em_score = -1
-  local dispel_candidates = {}
+  local dispel_candidates
+  if pool ~= nil then
+    dispel_candidates = pool.dispel_candidates
+    for di = #dispel_candidates, 1, -1 do dispel_candidates[di] = nil end
+  else
+    dispel_candidates = {}
+  end
   local has_mass_magic = false
   local has_mass_pd = false
   local rev_buff_types = nil
@@ -1164,7 +1290,7 @@ function M.analyze(ctx)
         -- Dispellable debuff inspection
         local debuff_list = m.dispellable_debuffs
         if debuff_list == nil or #debuff_list == 0 then
-          debuff_list = m.debuffs
+          debuff_list = (type(m.debuff_list) == "table") and m.debuff_list or m.debuffs
         end
         for j = 1, #debuff_list do
           local d = debuff_list[j]
@@ -1225,14 +1351,22 @@ function M.analyze(ctx)
   end
 
   local default_rm_max = tal.pool_of_mists and 3 or 2
-  local rm_charges, rm_max_charges = read_spell_charges(adapter, cs, Spells.SPELLS.RENEWING_MIST[1], "renewing_mist", default_rm_max)
+  local rm_charges, rm_max_charges = read_spell_charges(adapter, cs, Spells.SPELLS.RENEWING_MIST[1], "renewing_mist", default_rm_max, cds_by_id)
   if tal.pool_of_mists and rm_max_charges < 3 then
     rm_max_charges = 3
   end
-  local rm_cd_rem = read_spell_cd(adapter, cs, Spells.SPELLS.RENEWING_MIST[1], "renewing_mist")
+  local rm_cd_rem = read_spell_cd(adapter, cs, Spells.SPELLS.RENEWING_MIST[1], "renewing_mist", cds_by_id)
 
-  local player_moving = (type(cs) == "table" and cs.moving == true)
-    or (player ~= nil and safe_call0(player, "is_moving", false) == true)
+  local player_moving
+  if pool ~= nil and combat ~= nil and type(combat.moving) == "boolean" then
+    player_moving = combat.moving
+  elseif (combat ~= nil and combat.moving == true) or (type(cs) == "table" and cs.moving == true) then
+    player_moving = true
+  elseif player ~= nil then
+    player_moving = (safe_call0(player, "is_moving", false) == true)
+  else
+    player_moving = false
+  end
 
   -- Active player buffs & procs
   local tft_aura, tft_rem = find_aura(player_buffs, Spells.BUFFS.THUNDER_FOCUS_TEA, now)
@@ -1254,11 +1388,16 @@ function M.analyze(ctx)
   local mid2_proc_aura, mid2_proc_rem = find_aura(player_buffs, Spells.TIER_SETS.MID2_4PC_PROC, now)
 
   local channeling_soothing = false
-  if player ~= nil then
-    local ch_id = safe_call0(player, "get_active_channel_spell_id", 0)
-    if ch_id == Spells.SPELLS.SOOTHING_MIST[1] then
-      channeling_soothing = true
-    end
+  local ch_id = nil
+  if pool ~= nil and combat ~= nil and type(combat.active_channel_spell_id) == "number" then
+    ch_id = combat.active_channel_spell_id
+  elseif combat ~= nil and combat.active_channel_spell_id == Spells.SPELLS.SOOTHING_MIST[1] then
+    ch_id = combat.active_channel_spell_id
+  elseif player ~= nil then
+    ch_id = safe_call0(player, "get_active_channel_spell_id", 0)
+  end
+  if ch_id == Spells.SPELLS.SOOTHING_MIST[1] then
+    channeling_soothing = true
   end
   if not channeling_soothing and find_aura(player_buffs, Spells.BUFFS.SOOTHING_MIST, now) ~= nil then
     channeling_soothing = true
@@ -1272,21 +1411,31 @@ function M.analyze(ctx)
     end
   end
 
-  -- Cooldowns
-  local lc_cd = read_spell_cd(adapter, cs, Spells.SPELLS.LIFE_COCOON[1], "life_cocoon")
-  local revival_cd = read_spell_cd(adapter, cs, Spells.SPELLS.REVIVAL[1], "revival")
-  local restoral_cd = read_spell_cd(adapter, cs, Spells.SPELLS.RESTORAL[1], "restoral")
-  local detox_cd = read_spell_cd(adapter, cs, Spells.SPELLS.DETOX[1], "detox")
-  local tft_cd = read_spell_cd(adapter, cs, Spells.SPELLS.THUNDER_FOCUS_TEA[1], "thunder_focus_tea")
-  local yulon_cd = read_spell_cd(adapter, cs, Spells.SPELLS.INVOKE_YULON[1], "invoke_yulon")
-  local chiji_cd = read_spell_cd(adapter, cs, Spells.SPELLS.INVOKE_CHIJI[1], "invoke_chiji")
-  local conduit_cd = read_spell_cd(adapter, cs, Spells.SPELLS.CELESTIAL_CONDUIT[1], "celestial_conduit")
-  local unity_cd = read_spell_cd(adapter, cs, Spells.SPELLS.UNITY_WITHIN[1], "unity_within")
-  local zen_pulse_cd = read_spell_cd(adapter, cs, Spells.SPELLS.ZEN_PULSE[1], "zen_pulse")
-  local jfs_cd = read_spell_cd(adapter, cs, Spells.SPELLS.JADEFIRE_STOMP[1], "jadefire_stomp")
-  local rsk_cd = read_spell_cd(adapter, cs, Spells.SPELLS.RISING_SUN_KICK[1], "rising_sun_kick")
-  local rwk_cd = read_spell_cd(adapter, cs, Spells.SPELLS.RUSHING_WIND_KICK[1], "rushing_wind_kick")
-  local bok_cd = read_spell_cd(adapter, cs, Spells.SPELLS.BLACKOUT_KICK[1], "blackout_kick")
+  -- Watched cooldowns reuse ctx.cooldowns.by_id (zero pcall); 4 rotational CDs batched in one pcall
+  local lc_cd = read_spell_cd(adapter, cs, Spells.SPELLS.LIFE_COCOON[1], "life_cocoon", cds_by_id)
+  local revival_cd = read_spell_cd(adapter, cs, Spells.SPELLS.REVIVAL[1], "revival", cds_by_id)
+  local restoral_cd = read_spell_cd(adapter, cs, Spells.SPELLS.RESTORAL[1], "restoral", cds_by_id)
+  local detox_cd = read_spell_cd(adapter, cs, Spells.SPELLS.DETOX[1], "detox", cds_by_id)
+  local tft_cd = read_spell_cd(adapter, cs, Spells.SPELLS.THUNDER_FOCUS_TEA[1], "thunder_focus_tea", cds_by_id)
+  local yulon_cd = read_spell_cd(adapter, cs, Spells.SPELLS.INVOKE_YULON[1], "invoke_yulon", cds_by_id)
+  local chiji_cd = read_spell_cd(adapter, cs, Spells.SPELLS.INVOKE_CHIJI[1], "invoke_chiji", cds_by_id)
+  local conduit_cd = read_spell_cd(adapter, cs, Spells.SPELLS.CELESTIAL_CONDUIT[1], "celestial_conduit", cds_by_id)
+  local unity_cd = read_spell_cd(adapter, cs, Spells.SPELLS.UNITY_WITHIN[1], "unity_within", cds_by_id)
+  local zen_pulse_cd = read_spell_cd(adapter, cs, Spells.SPELLS.ZEN_PULSE[1], "zen_pulse", cds_by_id)
+  local jfs_cd, rsk_cd, rwk_cd, bok_cd
+  local has_cs_cds = (type(cs) == "table" and type(cs.cooldowns) == "table")
+  if not has_cs_cds and adapter ~= nil and type(adapter.get_spell_cooldown) == "function"
+      and pcall(read_rotational_cds_fast, adapter, _ROT_CDS_SCRATCH) then
+    jfs_cd = is_finite(_ROT_CDS_SCRATCH.jfs) and math.max(0, _ROT_CDS_SCRATCH.jfs) or 0
+    rsk_cd = is_finite(_ROT_CDS_SCRATCH.rsk) and math.max(0, _ROT_CDS_SCRATCH.rsk) or 0
+    rwk_cd = is_finite(_ROT_CDS_SCRATCH.rwk) and math.max(0, _ROT_CDS_SCRATCH.rwk) or 0
+    bok_cd = is_finite(_ROT_CDS_SCRATCH.bok) and math.max(0, _ROT_CDS_SCRATCH.bok) or 0
+  else
+    jfs_cd = read_spell_cd(adapter, cs, Spells.SPELLS.JADEFIRE_STOMP[1], "jadefire_stomp", cds_by_id)
+    rsk_cd = read_spell_cd(adapter, cs, Spells.SPELLS.RISING_SUN_KICK[1], "rising_sun_kick", cds_by_id)
+    rwk_cd = read_spell_cd(adapter, cs, Spells.SPELLS.RUSHING_WIND_KICK[1], "rushing_wind_kick", cds_by_id)
+    bok_cd = read_spell_cd(adapter, cs, Spells.SPELLS.BLACKOUT_KICK[1], "blackout_kick", cds_by_id)
+  end
 
   local mid2_4pc_proc_active = mid2_proc_aura ~= nil
   -- SimC 12.1.7/12.2.0: Rushing Wind Kick (467307) replaces Rising Sun Kick (107428).
@@ -1294,21 +1443,33 @@ function M.analyze(ctx)
   local rwk_ready = tal.rushing_wind_kick and ((rwk_cd <= 0.1) or mid2_4pc_proc_active)
 
   local enemy_unit, in_melee, in_rwk_range, enemy_count = read_melee_enemy(ctx, cs, adapter, player)
-  local sheilun_clouds = read_sheilun_clouds(adapter, player_buffs, cs, ctx)
+  local sheilun_clouds = read_sheilun_clouds(adapter, player_buffs, cs, ctx, cds_by_id)
   local vitality_pool = read_vitality_pool(player_buffs, cs, ctx)
 
   -- TFT empowerment option evaluation (RWK replaces RSK when talented)
-  local tft_options = {
-    { key = "renewing_mist", spell_id = 115151, effect = "+10s duration (spreads RM cleave)" },
-    { key = "enveloping_mist", spell_id = 124682, effect = "Instant cast + immediate burst heal" },
-  }
-  if tal.rushing_wind_kick then
-    tft_options[#tft_options + 1] = { key = "rushing_wind_kick", spell_id = 467307, effect = "Empowered cone burst heal + CDR (replaces RSK)" }
+  local tft_options
+  if pool ~= nil then
+    tft_options = pool.tft_options
+    for ti = #tft_options, 1, -1 do tft_options[ti] = nil end
+    tft_options[1] = _TFT_OPT_RM
+    tft_options[2] = _TFT_OPT_EM
+    tft_options[3] = tal.rushing_wind_kick and _TFT_OPT_RWK or _TFT_OPT_RSK
+    if s3_active and (tier_set.mid3_2pc_ptr or tier_set.mid3_4pc_ptr) then
+      tft_options[4] = _TFT_OPT_VC
+    end
   else
-    tft_options[#tft_options + 1] = { key = "rising_sun_kick", spell_id = 107428, effect = "-9s cooldown (extra fistweaving / Rapid Diffusion)" }
-  end
-  if s3_active and (tier_set.mid3_2pc_ptr or tier_set.mid3_4pc_ptr) then
-    tft_options[#tft_options + 1] = { key = "void_cocoon_synergy", spell_id = Spells.TIER_SETS.MID3_VOID_COCOON_PTR, effect = "PTR MID3: Zen Pulse -5s TFT CD & Void Cocoon uptime" }
+    tft_options = {
+      { key = "renewing_mist", spell_id = 115151, effect = "+10s duration (spreads RM cleave)" },
+      { key = "enveloping_mist", spell_id = 124682, effect = "Instant cast + immediate burst heal" },
+    }
+    if tal.rushing_wind_kick then
+      tft_options[#tft_options + 1] = { key = "rushing_wind_kick", spell_id = 467307, effect = "Empowered cone burst heal + CDR (replaces RSK)" }
+    else
+      tft_options[#tft_options + 1] = { key = "rising_sun_kick", spell_id = 107428, effect = "-9s cooldown (extra fistweaving / Rapid Diffusion)" }
+    end
+    if s3_active and (tier_set.mid3_2pc_ptr or tier_set.mid3_4pc_ptr) then
+      tft_options[#tft_options + 1] = { key = "void_cocoon_synergy", spell_id = Spells.TIER_SETS.MID3_VOID_COCOON_PTR, effect = "PTR MID3: Zen Pulse -5s TFT CD & Void Cocoon uptime" }
+    end
   end
   local tft_rec_option = "renewing_mist"
   if lowest_member and lowest_hp <= (profile.tankHpPct or 55) then
@@ -1361,7 +1522,13 @@ function M.analyze(ctx)
   local void_cocoon = Season3.model_void_cocoon(tier_set, coeffs, cfg, void_cocoon_count, injured_count)
 
   -- Warnings
-  local warnings = {}
+  local warnings
+  if pool ~= nil then
+    warnings = pool.warnings
+    for wi = #warnings, 1, -1 do warnings[wi] = nil end
+  else
+    warnings = {}
+  end
   if vital_exp_warning then
     warnings[#warnings + 1] = vital_exp_warning
   end
@@ -1376,193 +1543,197 @@ function M.analyze(ctx)
 
   local use_restoral = tal.restoral and (restoral_cd <= 0.1) and (not has_mass_magic) and has_mass_pd
 
-  return {
-    spec_id = M.SPEC_KEY,
-    season_mode = season_mode,
-    season3_active = s3_active,
-    coeff_source = coeff_source,
-    coefficients = coeffs,
-    active_profile = active_profile,
-    hero_tree = det.hero_tree,
-    apex_mode = det.apex_mode,
-    apex_advice = apex_advice,
-    tier_set = tier_set,
-    mana_pct = mana_pct,
-    mana = mana,
-    max_mana = max_mana,
-    alive_count = alive_count,
-    injured_count = injured_count,
-    avg_deficit_pct = avg_deficit_pct,
-    player_moving = player_moving,
-    lowest_member = lowest_member,
-    tank_target = tank_target,
-    enemy_unit = enemy_unit,
-    enemy_count = enemy_count,
-    rm_coverage = {
-      count = rm_count,
-      cohealer_count = cohealer_rm_count,
-      total_alive = alive_count,
-      pct = rm_pct,
-      target_count = rm_target_count,
-      deficit_count = math.max(0, rm_target_count - rm_count),
-      expiring_soon_count = rm_expiring_count,
-      expiring_threshold_sec = 4.0,
-      best_target = best_rm_target,
-      best_target_name = best_rm_target and best_rm_target.name or nil,
-      charges = rm_charges,
-      max_charges = rm_max_charges,
-      cooldown_rem = rm_cd_rem,
-      capping_charges = (rm_charges >= rm_max_charges),
-    },
-    vivify_cleave_value = {
-      rm_targets_total = rm_count,
-      rm_targets_injured = rm_injured_count,
-      vivacious_ready = viv_aura ~= nil,
-      vivacious_rem = viv_rem,
-      zen_pulse_learned = tal.zen_pulse,
-      zen_pulse_proc_active = zp_proc_aura ~= nil,
-      zen_pulse_ready = (zp_proc_aura ~= nil) or (tal.zen_pulse and (zen_pulse_cd <= 0.1)),
-      zen_pulse_cd_rem = zen_pulse_cd,
-      best_target = best_vivify_target,
-      best_target_name = best_vivify_target and best_vivify_target.name or nil,
-      estimated_targets_hit = 1 + rm_injured_count,
-    },
-    enveloping_mist_state = {
-      active_count = em_count,
-      best_target = best_em_target,
-      best_target_name = best_em_target and best_em_target.name or nil,
-      amp_pct = em_amp_simc * 100,
-      amp_ref_pct = (coeffs.enveloping_mist_amp_ref_pct or 0.30) * 100,
-      mist_wrap_talent = tal.mist_wrap,
-      spiritfont_ready = sf_ready_aura ~= nil,
-      tft_instant_ready = tft_aura ~= nil,
-      chiji_instant_ready = chiji_instant_em,
-    },
-    soothing_mist_state = {
-      channeling = channeling_soothing,
-      vital_expenditure_talent = tal.vital_expenditure,
-      vital_expenditure_active = vital_exp_active,
-      mana_cost_mult = tal.vital_expenditure and (1.0 + (coeffs.vital_expenditure_mana_penalty or 2.0)) or 1.0,
-      heal_bonus_pct = tal.vital_expenditure and ((coeffs.vital_expenditure_heal_bonus or 3.0) * 100) or 0,
-      warning = vital_exp_warning,
-      spiritfont_active = sf_active_aura ~= nil,
-      spiritfont_max_targets = coeffs.spiritfont_max_targets or 5,
-      spiritfont_jumps_on_full_hp = (coeffs.spiritfont_jumps_on_full_hp or 1.0) > 0,
-    },
-    essence_font = {
-      applicable = false,
-      removed_in = "11.0.0",
-      ids = Spells.REMOVED_SPELLS.ESSENCE_FONT.ids,
-      note = Spells.REMOVED_SPELLS.ESSENCE_FONT.note,
-    },
-    sheilun_clouds = {
-      learned = tal.sheiluns_gift,
-      stacks = sheilun_clouds,
-      threshold = spec_cfg.sheilunCloudThreshold or 4,
-      ready_to_cast = tal.sheiluns_gift and (sheilun_clouds >= (spec_cfg.sheilunCloudThreshold or 4)),
-      tranquil_tea_talent = tal.tranquil_tea,
-      cloud_sp_coeff = coeffs.sheilun_cloud_sp_coeff or 4.79504,
-      estimated_targets = math.min(alive_count, 5),
-    },
-    tft_empowerments = {
-      ready = (tft_cd <= 0.1) and (tft_aura == nil),
-      cooldown_rem = tft_cd,
-      buff_active = tft_aura ~= nil,
-      buff_rem = tft_rem,
-      focused_thunder = tal.focused_thunder,
-      emperors_elixir = tal.emperors_elixir,
-      options = tft_options,
-      recommended_option = tft_rec_option,
-      mid3_void_cocoon_synergy = s3_active and (tier_set.mid3_2pc_ptr or tier_set.mid3_4pc_ptr),
-    },
-    celestials = {
-      yulon_learned = tal.invoke_yulon,
-      yulon_ready = tal.invoke_yulon and (yulon_cd <= 0.1) and (yulon_aura == nil),
-      yulon_cd_rem = yulon_cd,
-      yulon_active = yulon_aura ~= nil,
-      yulon_rem = yulon_rem,
-      chiji_learned = tal.invoke_chiji,
-      chiji_ready = tal.invoke_chiji and (chiji_cd <= 0.1) and (chiji_aura == nil),
-      chiji_cd_rem = chiji_cd,
-      chiji_active = chiji_aura ~= nil,
-      chiji_rem = chiji_rem,
-      conduit_learned = tal.celestial_conduit,
-      conduit_ready = tal.celestial_conduit and (conduit_cd <= 0.1) and (conduit_aura == nil),
-      conduit_cd_rem = conduit_cd,
-      conduit_active = conduit_aura ~= nil,
-      conduit_rem = conduit_rem,
-      unity_within_ready = tal.unity_within and (unity_cd <= 0.1),
-      aspect_of_harmony_active = tal.aspect_of_harmony or (aoh_aura ~= nil),
-      vitality_pool = vitality_pool,
-      vitality_cap_pct = (coeffs.aspect_of_harmony_vitality_cap_pct or 1.0) * 100,
-      purified_spirit_tft_expel_pct = (coeffs.purified_spirit_tft_expel_pct or 0.0) * 100,
-    },
-    fistweaving = {
-      enabled = spec_cfg.fistweavingEnabled ~= false,
-      in_melee = in_melee,
-      in_rwk_range = in_rwk_range,
-      enemy_count = enemy_count,
-      jadefire_teachings_talent = tal.jadefire_teachings,
-      jadefire_teachings_active = (jft_aura ~= nil),
-      jadefire_teachings_rem = jft_rem,
-      ancient_teachings_active = (at_aura ~= nil),
-      ancient_teachings_rem = at_rem,
-      transfer_pct = transfer_mult * 100,
-      estimated_transfer_mult = transfer_mult,
-      sck_transfer_pct = sck_transfer_mult * 100,
-      way_of_the_crane = tal.way_of_the_crane,
-      totm_stacks = totm_aura and totm_stacks or 0,
-      jadefire_stomp_ready = tal.jadefire_stomp and (jfs_cd <= 0.1),
-      jadefire_stomp_cd_rem = jfs_cd,
-      rsk_ready = rsk_ready,
-      rsk_cd_rem = rsk_cd,
-      rwk_learned = tal.rushing_wind_kick,
-      rwk_ready = rwk_ready,
-      rwk_cd_rem = rwk_cd,
-      bok_ready = bok_cd <= 0.1,
-      bok_cd_rem = bok_cd,
-      mid2_4pc_proc_active = mid2_4pc_proc_active,
-      mid2_4pc_proc_rem = mid2_proc_rem,
-    },
-    mastery_gust_value = {
-      mastery_gust_base_pct = coeffs.mastery_gust_base_pct or 249.48,
-      gust_sp_coeff = coeffs.gust_sp_coeff or 0.31185,
-      resplendent_mist_talent = tal.resplendent_mist,
-      resplendent_mode = resplendent_mode,
-      best_target_hp_pct = gust_target_hp,
-      estimated_gust_mult = gust_mult,
-    },
-    dispel_candidates = dispel_candidates,
-    dispel_capabilities = dispel_caps,
-    detox_ready = detox_cd <= 0.1,
-    detox_cd_rem = detox_cd,
-    life_cocoon_ready = lc_cd <= 0.1,
-    life_cocoon_cd_rem = lc_cd,
-    revival_ready = revival_cd <= 0.1,
-    revival_cd_rem = revival_cd,
-    restoral_ready = tal.restoral and (restoral_cd <= 0.1),
-    restoral_cd_rem = restoral_cd,
-    prefer_restoral = use_restoral,
-    mana_tea_efficiency = {
-      stacks = mt_eval.stacks,
-      threshold = mt_threshold,
-      channeling = mt_chan_aura ~= nil,
-      tick_sec = mt_eval.tick_sec,
-      channel_sec = mt_eval.channel_sec,
-      channel_speed_mult = coeffs.mana_tea_channel_speed_mult or 1.0,
-      energizing_brew_active = tal.energizing_brew,
-      mana_bonus_pct = mt_eval.mana_bonus_pct,
-      refreshment_stacks = mt_eval.refreshment_stacks,
-      tranquil_tea_clouds = mt_eval.tranquil_tea_clouds,
-      estimated_mana_return = mt_eval.total_mana,
-      recommend_drink = recommend_drink,
-      mana_pct = mana_pct,
-    },
-    void_cocoon = void_cocoon,
-    warnings = warnings,
-    talents = det,
-  }
+  local d = (pool ~= nil) and pool or make_pooled_diag()
+  d.spec_id = M.SPEC_KEY
+  d.season_mode = season_mode
+  d.season3_active = s3_active
+  d.coeff_source = coeff_source
+  d.coefficients = coeffs
+  d.active_profile = active_profile
+  d.hero_tree = det.hero_tree
+  d.apex_mode = det.apex_mode
+  d.apex_advice = apex_advice
+  d.tier_set = tier_set
+  d.mana_pct = mana_pct
+  d.mana = mana
+  d.max_mana = max_mana
+  d.alive_count = alive_count
+  d.injured_count = injured_count
+  d.avg_deficit_pct = avg_deficit_pct
+  d.player_moving = player_moving
+  d.lowest_member = lowest_member
+  d.tank_target = tank_target
+  d.enemy_unit = enemy_unit
+  d.enemy_count = enemy_count
+
+  local rmc = d.rm_coverage
+  rmc.count = rm_count
+  rmc.cohealer_count = cohealer_rm_count
+  rmc.total_alive = alive_count
+  rmc.pct = rm_pct
+  rmc.target_count = rm_target_count
+  rmc.deficit_count = math.max(0, rm_target_count - rm_count)
+  rmc.expiring_soon_count = rm_expiring_count
+  rmc.expiring_threshold_sec = 4.0
+  rmc.best_target = best_rm_target
+  rmc.best_target_name = best_rm_target and best_rm_target.name or nil
+  rmc.charges = rm_charges
+  rmc.max_charges = rm_max_charges
+  rmc.cooldown_rem = rm_cd_rem
+  rmc.capping_charges = (rm_charges >= rm_max_charges)
+
+  local vc = d.vivify_cleave_value
+  vc.rm_targets_total = rm_count
+  vc.rm_targets_injured = rm_injured_count
+  vc.vivacious_ready = viv_aura ~= nil
+  vc.vivacious_rem = viv_rem
+  vc.zen_pulse_learned = tal.zen_pulse
+  vc.zen_pulse_proc_active = zp_proc_aura ~= nil
+  vc.zen_pulse_ready = (zp_proc_aura ~= nil) or (tal.zen_pulse and (zen_pulse_cd <= 0.1))
+  vc.zen_pulse_cd_rem = zen_pulse_cd
+  vc.best_target = best_vivify_target
+  vc.best_target_name = best_vivify_target and best_vivify_target.name or nil
+  vc.estimated_targets_hit = 1 + rm_injured_count
+
+  local ems = d.enveloping_mist_state
+  ems.active_count = em_count
+  ems.best_target = best_em_target
+  ems.best_target_name = best_em_target and best_em_target.name or nil
+  ems.amp_pct = em_amp_simc * 100
+  ems.amp_ref_pct = (coeffs.enveloping_mist_amp_ref_pct or 0.30) * 100
+  ems.mist_wrap_talent = tal.mist_wrap
+  ems.spiritfont_ready = sf_ready_aura ~= nil
+  ems.tft_instant_ready = tft_aura ~= nil
+  ems.chiji_instant_ready = chiji_instant_em
+
+  local sms = d.soothing_mist_state
+  sms.channeling = channeling_soothing
+  sms.vital_expenditure_talent = tal.vital_expenditure
+  sms.vital_expenditure_active = vital_exp_active
+  sms.mana_cost_mult = tal.vital_expenditure and (1.0 + (coeffs.vital_expenditure_mana_penalty or 2.0)) or 1.0
+  sms.heal_bonus_pct = tal.vital_expenditure and ((coeffs.vital_expenditure_heal_bonus or 3.0) * 100) or 0
+  sms.warning = vital_exp_warning
+  sms.spiritfont_active = sf_active_aura ~= nil
+  sms.spiritfont_max_targets = coeffs.spiritfont_max_targets or 5
+  sms.spiritfont_jumps_on_full_hp = (coeffs.spiritfont_jumps_on_full_hp or 1.0) > 0
+
+  local sc = d.sheilun_clouds
+  sc.learned = tal.sheiluns_gift
+  sc.stacks = sheilun_clouds
+  sc.threshold = spec_cfg.sheilunCloudThreshold or 4
+  sc.ready_to_cast = tal.sheiluns_gift and (sheilun_clouds >= (spec_cfg.sheilunCloudThreshold or 4))
+  sc.tranquil_tea_talent = tal.tranquil_tea
+  sc.cloud_sp_coeff = coeffs.sheilun_cloud_sp_coeff or 4.79504
+  sc.estimated_targets = math.min(alive_count, 5)
+
+  local te = d.tft_empowerments
+  te.ready = (tft_cd <= 0.1) and (tft_aura == nil)
+  te.cooldown_rem = tft_cd
+  te.buff_active = tft_aura ~= nil
+  te.buff_rem = tft_rem
+  te.focused_thunder = tal.focused_thunder
+  te.emperors_elixir = tal.emperors_elixir
+  te.options = tft_options
+  te.recommended_option = tft_rec_option
+  te.mid3_void_cocoon_synergy = s3_active and (tier_set.mid3_2pc_ptr or tier_set.mid3_4pc_ptr)
+
+  local cel = d.celestials
+  cel.yulon_learned = tal.invoke_yulon
+  cel.yulon_ready = tal.invoke_yulon and (yulon_cd <= 0.1) and (yulon_aura == nil)
+  cel.yulon_cd_rem = yulon_cd
+  cel.yulon_active = yulon_aura ~= nil
+  cel.yulon_rem = yulon_rem
+  cel.chiji_learned = tal.invoke_chiji
+  cel.chiji_ready = tal.invoke_chiji and (chiji_cd <= 0.1) and (chiji_aura == nil)
+  cel.chiji_cd_rem = chiji_cd
+  cel.chiji_active = chiji_aura ~= nil
+  cel.chiji_rem = chiji_rem
+  cel.conduit_learned = tal.celestial_conduit
+  cel.conduit_ready = tal.celestial_conduit and (conduit_cd <= 0.1) and (conduit_aura == nil)
+  cel.conduit_cd_rem = conduit_cd
+  cel.conduit_active = conduit_aura ~= nil
+  cel.conduit_rem = conduit_rem
+  cel.unity_within_ready = tal.unity_within and (unity_cd <= 0.1)
+  cel.aspect_of_harmony_active = tal.aspect_of_harmony or (aoh_aura ~= nil)
+  cel.vitality_pool = vitality_pool
+  cel.vitality_cap_pct = (coeffs.aspect_of_harmony_vitality_cap_pct or 1.0) * 100
+  cel.purified_spirit_tft_expel_pct = (coeffs.purified_spirit_tft_expel_pct or 0.0) * 100
+
+  local fw = d.fistweaving
+  fw.enabled = spec_cfg.fistweavingEnabled ~= false
+  fw.in_melee = in_melee
+  fw.in_rwk_range = in_rwk_range
+  fw.enemy_count = enemy_count
+  fw.jadefire_teachings_talent = tal.jadefire_teachings
+  fw.jadefire_teachings_active = (jft_aura ~= nil)
+  fw.jadefire_teachings_rem = jft_rem
+  fw.ancient_teachings_active = (at_aura ~= nil)
+  fw.ancient_teachings_rem = at_rem
+  fw.transfer_pct = transfer_mult * 100
+  fw.estimated_transfer_mult = transfer_mult
+  fw.sck_transfer_pct = sck_transfer_mult * 100
+  fw.way_of_the_crane = tal.way_of_the_crane
+  fw.totm_stacks = totm_aura and totm_stacks or 0
+  fw.jadefire_stomp_ready = tal.jadefire_stomp and (jfs_cd <= 0.1)
+  fw.jadefire_stomp_cd_rem = jfs_cd
+  fw.rsk_ready = rsk_ready
+  fw.rsk_cd_rem = rsk_cd
+  fw.rwk_learned = tal.rushing_wind_kick
+  fw.rwk_ready = rwk_ready
+  fw.rwk_cd_rem = rwk_cd
+  fw.bok_ready = bok_cd <= 0.1
+  fw.bok_cd_rem = bok_cd
+  fw.mid2_4pc_proc_active = mid2_4pc_proc_active
+  fw.mid2_4pc_proc_rem = mid2_proc_rem
+
+  local mg = d.mastery_gust_value
+  mg.mastery_gust_base_pct = coeffs.mastery_gust_base_pct or 249.48
+  mg.gust_sp_coeff = coeffs.gust_sp_coeff or 0.31185
+  mg.resplendent_mist_talent = tal.resplendent_mist
+  mg.resplendent_mode = resplendent_mode
+  mg.best_target_hp_pct = gust_target_hp
+  mg.estimated_gust_mult = gust_mult
+
+  d.dispel_candidates = dispel_candidates
+  d.dispel_capabilities = dispel_caps
+  d.detox_ready = detox_cd <= 0.1
+  d.detox_cd_rem = detox_cd
+  d.life_cocoon_ready = lc_cd <= 0.1
+  d.life_cocoon_cd_rem = lc_cd
+  d.revival_ready = revival_cd <= 0.1
+  d.revival_cd_rem = revival_cd
+  d.restoral_ready = tal.restoral and (restoral_cd <= 0.1)
+  d.restoral_cd_rem = restoral_cd
+  d.prefer_restoral = use_restoral
+
+  local mte = d.mana_tea_efficiency
+  mte.stacks = mt_eval.stacks
+  mte.threshold = mt_threshold
+  mte.channeling = mt_chan_aura ~= nil
+  mte.tick_sec = mt_eval.tick_sec
+  mte.channel_sec = mt_eval.channel_sec
+  mte.channel_speed_mult = coeffs.mana_tea_channel_speed_mult or 1.0
+  mte.energizing_brew_active = tal.energizing_brew
+  mte.mana_bonus_pct = mt_eval.mana_bonus_pct
+  mte.refreshment_stacks = mt_eval.refreshment_stacks
+  mte.tranquil_tea_clouds = mt_eval.tranquil_tea_clouds
+  mte.estimated_mana_return = mt_eval.total_mana
+  mte.recommend_drink = recommend_drink
+  mte.mana_pct = mana_pct
+
+  d.void_cocoon = void_cocoon
+  d.warnings = warnings
+  d.talents = det
+  return d
 end
+
+local function analyze_public_fn(ctx)
+  return analyze_impl(ctx, nil)
+end
+
+M.analyze = analyze_public_fn
+
+local _EMPTY_WARNINGS = {}
 
 local function make_rec(diag, rejected, action_id, spell_id, category, priority_tier, target_member, reason_code, reason, confidence)
   local target_obj = nil
@@ -1590,6 +1761,13 @@ local function make_rec(diag, rejected, action_id, spell_id, category, priority_
     void_cocoon_active = diag.void_cocoon.active,
     essence_font_applicable = false,
   }
+  local out_warnings = _EMPTY_WARNINGS
+  if type(diag.warnings) == "table" and #diag.warnings > 0 then
+    out_warnings = {}
+    for wi = 1, #diag.warnings do
+      out_warnings[wi] = diag.warnings[wi]
+    end
+  end
   return {
     action_id = action_id,
     spell_id = spell_id,
@@ -1606,7 +1784,7 @@ local function make_rec(diag, rejected, action_id, spell_id, category, priority_
     mistweaver_diag = compact_diag,
     season_mode = diag.season_mode,
     season3_active = diag.season3_active,
-    warnings = diag.warnings,
+    warnings = out_warnings,
   }
 end
 
@@ -1631,8 +1809,10 @@ function M.recommend(ctx)
   local diag
   if type(ctx) == "table" and type(ctx.spec_diag) == "table" and ctx.spec_diag.spec_id == M.SPEC_KEY then
     diag = ctx.spec_diag
-  else
+  elseif M.analyze ~= analyze_public_fn then
     diag = M.analyze(ctx)
+  else
+    diag = analyze_impl(ctx, _POOLED_DIAG)
   end
   local rejected = {}
 

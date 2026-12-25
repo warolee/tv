@@ -63,11 +63,17 @@ local function normalize_watched_list(active_spec, ctx)
     seen[sid] = true
     local m = (type(meta) == "table") and meta or {}
     local name = (type(m.name) == "string") and m.name or ((type(meta) == "string") and meta or "")
+    local category = (type(m.category) == "string" and m.category ~= "") and m.category or "healing"
+    local align_with = (type(m.align_with) == "string" and m.align_with ~= "") and m.align_with or nil
     out[#out + 1] = {
       spell_id = sid,
       name = name,
-      category = (type(m.category) == "string" and m.category ~= "") and m.category or "healing",
-      align_with = (type(m.align_with) == "string" and m.align_with ~= "") and m.align_with or nil,
+      category = category,
+      align_with = align_with,
+      align_cat = align_with or ((category == "tank" or category == "external" or category == "defensive") and "tank_buster"
+        or (category == "dispel") and "dispel"
+        or (category == "raid" or category == "aoe" or category == "major" or category == "healing") and "raid_damage"
+        or "any"),
       base_cooldown = math.max(0, Util.safe_num(m.cooldown or m.base_cooldown, 0)),
       drift_threshold_sec = math.max(0, Util.safe_num(m.drift_threshold_sec, DEFAULT_DRIFT_THRESHOLD_SEC)),
       hold_threshold_sec = (m.hold_threshold_sec ~= nil) and math.max(0, Util.safe_num(m.hold_threshold_sec, 0)) or nil,
@@ -92,6 +98,9 @@ local function normalize_watched_list(active_spec, ctx)
     end
   end
 
+  if #out > 1 then
+    table.sort(out, compare_entry)
+  end
   return out
 end
 
@@ -262,9 +271,12 @@ function M.new()
     local default_hold_ttd = math.max(0, Util.safe_num(prof and prof.cooldownHoldTtdSec, 10))
 
     local watched = self._watched_cache
-    if watched == nil or self._watched_spec_key ~= spec_key
-        or self._watched_cached_at == nil or now < self._watched_cached_at
-        or (now - self._watched_cached_at) >= WATCHED_CACHE_TTL_SEC then
+    local is_static_watched = (type(active_spec) == "table" and type(active_spec.watched_cooldowns) == "table")
+    local need_watched = (watched == nil or self._watched_spec_key ~= spec_key or self._watched_cached_at == nil or now < self._watched_cached_at)
+    if not need_watched and not is_static_watched and (now - self._watched_cached_at) >= WATCHED_CACHE_TTL_SEC then
+      need_watched = true
+    end
+    if need_watched then
       local ctx = { combat = combat, encounter = encounter, cfg = cfg, adapter = adapter }
       watched = normalize_watched_list(active_spec, ctx)
       self._watched_cache = watched
@@ -277,6 +289,44 @@ function M.new()
       clear_table(self._learned_cache)
       self._learned_adapter = adapter
       self._learned_cached_at = now
+    end
+
+    -- Pre-scan encounter.damage_timeline once per tick for O(1) category lookup
+    local ev_raid = nil
+    local ev_tank = nil
+    local ev_dispel = nil
+    local ev_any = nil
+    local ev_other = nil
+    if type(encounter) == "table" and type(encounter.damage_timeline) == "table" then
+      local tl = encounter.damage_timeline
+      local tl_n = #tl
+      for ti = 1, tl_n do
+        local ev = tl[ti]
+        if ev ~= nil and is_finite(ev.eta_sec) and ev.eta_sec >= 0 then
+          if ev_any == nil and (ev.severity == "critical" or ev.severity == "high") then
+            ev_any = ev
+          end
+          local cat = ev.category
+          if cat == "raid_damage" then
+            if ev_raid == nil then ev_raid = ev end
+          elseif cat == "tank_buster" then
+            if ev_tank == nil then ev_tank = ev end
+          elseif cat == "dispel" then
+            if ev_dispel == nil then ev_dispel = ev end
+          elseif cat ~= nil then
+            if ev_other == nil then
+              ev_other = self._ev_other_scratch
+              if ev_other == nil then
+                ev_other = {}
+                self._ev_other_scratch = ev_other
+              else
+                clear_table(ev_other)
+              end
+            end
+            if ev_other[cat] == nil then ev_other[cat] = ev end
+          end
+        end
+      end
     end
 
     local w_n = #watched
@@ -470,9 +520,20 @@ function M.new()
         util_pct = Util.clamp((st.on_cd_time_sec / self._combat_elapsed_sec) * 100, 0, 100)
       end
 
-      -- Align with upcoming encounter damage window (nil when no event exists)
-      local align_cat = w.align_with or default_align_category(w.category)
-      local ev = find_aligned_event(encounter, align_cat)
+      -- Align with upcoming encounter damage window (O(1) lookup from pre-scanned timeline)
+      local align_cat = w.align_cat
+      local ev = nil
+      if align_cat == "raid_damage" then
+        ev = ev_raid
+      elseif align_cat == "tank_buster" then
+        ev = ev_tank
+      elseif align_cat == "dispel" then
+        ev = ev_dispel
+      elseif align_cat == "any" then
+        ev = ev_any
+      elseif ev_other ~= nil then
+        ev = ev_other[align_cat]
+      end
       local window_eta = nil
       local window_name = nil
       local window_cat = nil
@@ -533,9 +594,7 @@ function M.new()
       entries[i] = nil
     end
 
-    if w_n > 1 then
-      table.sort(entries, compare_entry)
-    end
+    -- watched is already sorted by compare_entry in normalize_watched_list; entries preserves that exact order.
 
     local res = self._result
     if res == nil then

@@ -134,26 +134,24 @@ local function has_scope_match(library, enc_id, inst_key)
   return false
 end
 
+local function is_entry_allowed(entry, allow_experimental, allow_low_conf)
+  local m = entry.mechanic
+  if m.experimental == true and not allow_experimental then
+    return false, true
+  end
+  local conf = safe_num(m.confidence, 0)
+  if conf < 0.5 and not allow_low_conf then
+    return false, true
+  end
+  return true, false
+end
+
 local function match_mechanic(timer, text_lower, library, enc_id, inst_key, allow_experimental, allow_low_conf)
   if type(library) ~= "table" then
     return nil, false -- (entry, matched_but_filtered)
   end
   local scoped = has_scope_match(library, enc_id, inst_key)
   local saw_filtered = false
-
-  local function allowed(entry)
-    local m = entry.mechanic
-    if m.experimental == true and not allow_experimental then
-      saw_filtered = true
-      return false
-    end
-    local conf = safe_num(m.confidence, 0)
-    if conf < 0.5 and not allow_low_conf then
-      saw_filtered = true
-      return false
-    end
-    return true
-  end
 
   -- 1. Exact spell_id match (only when positive finite integer).
   local sid = timer.spell_id
@@ -163,8 +161,11 @@ local function match_mechanic(timer, text_lower, library, enc_id, inst_key, allo
       for i = 1, #list do
         local entry = list[i]
         if (not scoped) or entry_in_scope(entry, enc_id, inst_key) then
-          if allowed(entry) then
+          local ok, filtered = is_entry_allowed(entry, allow_experimental, allow_low_conf)
+          if ok then
             return entry, false
+          elseif filtered then
+            saw_filtered = true
           end
         end
       end
@@ -179,8 +180,11 @@ local function match_mechanic(timer, text_lower, library, enc_id, inst_key, allo
       local entry = rec.entry
       if (not scoped) or entry_in_scope(entry, enc_id, inst_key) then
         if string.find(text_lower, rec.keyword, 1, true) ~= nil then
-          if allowed(entry) then
+          local ok, filtered = is_entry_allowed(entry, allow_experimental, allow_low_conf)
+          if ok then
             return entry, false
+          elseif filtered then
+            saw_filtered = true
           end
         end
       end

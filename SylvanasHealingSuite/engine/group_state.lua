@@ -300,6 +300,610 @@ local function is_caster_player(caster, player, player_name)
   return false, true -- present, verified NOT local player
 end
 
+local function probe_unit_optionals_m(self, a, u, now)
+  local entry = self._probe_cache[u]
+  if entry ~= nil and now >= entry.at and (now - entry.at) < PROBE_CACHE_TTL_SEC then
+    return entry.sub_ok, entry.conn_ok
+  end
+  local sub_ok = false
+  local conn_ok = false
+  if a and type(a.is_available_optional) == "function" then
+    local pok1, r1 = pcall(a.is_available_optional, a, u, "get_subgroup")
+    sub_ok = (pok1 and r1 == true)
+    local pok2, r2 = pcall(a.is_available_optional, a, u, "is_connected")
+    conn_ok = (pok2 and r2 == true)
+  end
+  if entry == nil then
+    entry = { sub_ok = sub_ok, conn_ok = conn_ok, at = now }
+    self._probe_cache[u] = entry
+  else
+    entry.sub_ok = sub_ok
+    entry.conn_ok = conn_ok
+    entry.at = now
+  end
+  return sub_ok, conn_ok
+end
+
+local function clear_member_hot_absorb(m, m_pools)
+  local prev_hc = m.hot_count or 0
+  if prev_hc > 0 then
+    local hot_pool = m_pools.hot
+    local hots = m.hots
+    for hi = 1, prev_hc do
+      local old_h = hot_pool[hi]
+      if old_h ~= nil and old_h.spell_id ~= nil then
+        hots[old_h.spell_id] = nil
+      end
+    end
+  end
+  local prev_ac = m.absorb_buff_count or 0
+  if prev_ac > 0 then
+    local abs_pool = m_pools.absorb
+    local absorbs = m.absorbs
+    for ai = 1, prev_ac do
+      local old_a = abs_pool[ai]
+      if old_a ~= nil and old_a.spell_id ~= nil then
+        absorbs[old_a.spell_id] = nil
+      end
+    end
+  end
+end
+
+local function populate_member_record(self, roster, u, raw_idx, st)
+  local a = st.a
+  local me = st.me
+  local now = st.now
+  local gt_ms = st.gt_ms
+  local player_pos = st.player_pos
+  local player_name = st.player_name
+  local healing_range = st.healing_range
+  local disconnect_grace = st.disconnect_grace
+  local is_self = st.u_is_self
+  local probe_sub = st.u_probe_sub
+  local probe_conn = st.u_probe_conn
+  local pos = st.u_pos
+  local raw_sub = st.u_raw_sub
+  local raw_conn = st.u_raw_conn
+  local inc_known = st.u_inc_known
+  local inc_total = st.u_inc_total
+  local inc_phys = st.u_inc_phys
+  local inc_mag = st.u_inc_mag
+
+  local count = st.count + 1
+  st.count = count
+  local m = self._member_pool[count]
+  local m_pools = self._member_subpools[count]
+  if m == nil then
+    m = make_pooled_member()
+    self._member_pool[count] = m
+  end
+  if m_pools == nil then
+    m_pools = { hot = {}, absorb = {}, dispel = {} }
+    self._member_subpools[count] = m_pools
+  end
+
+  local name = st.u_name
+  local uname = (type(name) == "string" and name ~= "") and name or ("Member" .. tostring(count))
+  local key = uname
+  if self._seen_keys[key] then
+    key = uname .. "#" .. tostring(raw_idx)
+  end
+  self._seen_keys[key] = true
+
+  local is_dead = (st.u_dead == true)
+  local is_ghost = (st.u_ghost == true)
+  local is_feigning = (st.u_feigning == true)
+  local is_vis = (st.u_visible ~= false)
+  local hp_n = math.max(0, Util.safe_num(st.u_hp, 0))
+  local max_hp_n = math.max(0, Util.safe_num(st.u_max_hp, 0))
+  local shield_n = math.max(0, Util.safe_num(st.u_shield, 0))
+
+  local hp_pct
+  if is_dead or is_ghost then
+    hp_pct = 0
+  elseif max_hp_n > 0 then
+    hp_pct = Util.clamp((hp_n / max_hp_n) * 100, 0, 100)
+  else
+    hp_pct = 100
+  end
+
+  if inc_known then
+    st.any_inc_known = true
+  end
+
+  local ehp
+  if is_dead or is_ghost then
+    ehp = 0
+  elseif inc_known then
+    ehp = math.max(0, hp_n + shield_n - inc_total)
+  else
+    ehp = math.max(0, hp_n + shield_n)
+  end
+  local ehp_pct = (max_hp_n > 0) and math.max(0, (ehp / max_hp_n) * 100) or ((is_dead or is_ghost) and 0 or 100)
+
+  local dist = st.u_dist
+  local pos_valid = st.u_pos_valid
+  if is_self and type(pos) ~= "table" and type(player_pos) == "table" then
+    pos = player_pos
+  end
+  local in_range = pos_valid and (dist <= healing_range)
+
+  local subgroup = math.floor((count - 1) / SUBGROUP_SIZE) + 1
+  if subgroup > MAX_SUBGROUPS then subgroup = MAX_SUBGROUPS end
+  local sub_source = "virtual_index"
+  if probe_sub and is_finite(raw_sub) then
+    local s_int = math.floor(raw_sub)
+    if s_int >= 1 and s_int <= MAX_SUBGROUPS then
+      subgroup = s_int
+      sub_source = "native"
+      st.native_sub_count = st.native_sub_count + 1
+    end
+  end
+
+  local connected = true
+  local conn_source = "inferred_from_visibility"
+  if probe_conn and type(raw_conn) == "boolean" then
+    connected = raw_conn
+    conn_source = "native"
+    st.native_conn_count = st.native_conn_count + 1
+    if self._missing_since[key] ~= nil then
+      self._missing_since[key] = nil
+      self._missing_count = math.max(0, self._missing_count - 1)
+    end
+  else
+    if (not is_vis) or (not pos_valid) then
+      local since = self._missing_since[key]
+      if since == nil then
+        if self._missing_count >= 64 then
+          clear_table(self._missing_since)
+          self._missing_count = 0
+        end
+        self._missing_since[key] = now
+        self._missing_count = self._missing_count + 1
+        since = now
+      end
+      if (now - since) >= disconnect_grace then
+        connected = false
+      end
+    elseif self._missing_since[key] ~= nil then
+      self._missing_since[key] = nil
+      self._missing_count = math.max(0, self._missing_count - 1)
+    end
+  end
+
+  local role = st.u_role
+  if st.u_has_buffs and type(st.u_raw_buffs) == "table" then
+    CombatState.index_aura_list(st.u_raw_buffs, now, "buff", gt_ms, false, m.buffs, m.buff_list, me)
+  else
+    CombatState.index_unit_auras(u, now, "buff", gt_ms, m.buffs, m.buff_list, me)
+  end
+  if st.u_has_debuffs and type(st.u_raw_debuffs) == "table" then
+    CombatState.index_aura_list(st.u_raw_debuffs, now, "debuff", gt_ms, false, m.debuffs, m.debuff_list, me)
+  else
+    CombatState.index_unit_auras(u, now, "debuff", gt_ms, m.debuffs, m.debuff_list, me)
+  end
+
+  clear_member_hot_absorb(m, m_pools)
+  local hot_count = 0
+  local hot_min_rem = math.huge
+  local abs_count = 0
+  local has_hot_watch = st.has_hot_watch
+  local has_abs_watch = st.has_abs_watch
+  if has_hot_watch or has_abs_watch then
+    local bl = m.buff_list
+    local hot_pool = m_pools.hot
+    local abs_pool = m_pools.absorb
+    local hot_set = self._hot_id_set
+    local abs_set = self._absorb_id_set
+    for bi = 1, #bl do
+      local aura = bl[bi]
+      local sid = aura.spell_id
+      if has_hot_watch and hot_set[sid] ~= nil then
+        local is_mine, verified = is_caster_player(aura.caster, me, player_name)
+        if is_mine or (not verified) then
+          local prev_hot = m.hots[sid]
+          if prev_hot == nil or (is_mine and not prev_hot.is_mine) or (aura.remaining > prev_hot.remaining) then
+            local hrec = prev_hot
+            if hrec == nil then
+              hot_count = hot_count + 1
+              hrec = hot_pool[hot_count]
+              if hrec == nil then
+                hrec = {}
+                hot_pool[hot_count] = hrec
+              end
+              m.hots[sid] = hrec
+            end
+            hrec.spell_id = sid
+            hrec.name = aura.name
+            hrec.remaining = aura.remaining
+            hrec.duration = aura.duration
+            hrec.stacks = aura.stacks
+            hrec.caster_verified = verified
+            hrec.is_mine = is_mine
+            if aura.remaining > 0 and aura.remaining < hot_min_rem then
+              hot_min_rem = aura.remaining
+            end
+          end
+        end
+      end
+      if has_abs_watch and abs_set[sid] ~= nil then
+        local arec = m.absorbs[sid]
+        if arec == nil then
+          abs_count = abs_count + 1
+          arec = abs_pool[abs_count]
+          if arec == nil then
+            arec = {}
+            abs_pool[abs_count] = arec
+          end
+          m.absorbs[sid] = arec
+        end
+        arec.spell_id = sid
+        arec.name = aura.name
+        arec.remaining = aura.remaining
+        arec.duration = aura.duration
+        arec.stacks = aura.stacks
+      end
+    end
+  end
+
+  local prev_dn = #m.dispellable_debuffs
+  local dn = 0
+  if st.has_dispel_watch then
+    local dl = m.debuff_list
+    local dpool = m_pools.dispel
+    local dcaps = self._dispel_caps
+    local bt_rev = self._buff_type_rev
+    for di = 1, #dl do
+      local aura = dl[di]
+      local dtype = resolve_dispel_type(aura, bt_rev)
+      if dtype ~= nil and dcaps[dtype] == true then
+        dn = dn + 1
+        local drec = dpool[dn]
+        if drec == nil then
+          drec = {}
+          dpool[dn] = drec
+        end
+        drec.spell_id = aura.spell_id
+        drec.name = aura.name
+        drec.type = aura.type
+        drec.type_name = string.upper(dtype)
+        drec.dispel_type = dtype
+        drec.remaining = aura.remaining
+        drec.duration = aura.duration
+        drec.stacks = aura.stacks
+        m.dispellable_debuffs[dn] = drec
+      end
+    end
+  end
+  for di = prev_dn, dn + 1, -1 do
+    m.dispellable_debuffs[di] = nil
+  end
+
+  m.unit = u
+  m.key = key
+  m.name = uname
+  m.class_id = Util.safe_num(st.u_class_id, 0)
+  m.spec_id = Util.safe_num(st.u_spec_id, 0)
+  m.role = role
+  m.is_player = true
+  m.is_self = is_self
+  m.hp = hp_n
+  m.max_hp = max_hp_n
+  m.hp_pct = hp_pct
+  m.shield = shield_n
+  m.effective_hp = ehp
+  m.effective_hp_pct = ehp_pct
+  m.incoming_damage = inc_total
+  m.incoming_damage_physical = inc_phys
+  m.incoming_damage_magical = inc_mag
+  m.incoming_damage_known = inc_known
+  m.incoming_heals = nil
+  m.incoming_heals_known = false
+  m.heal_absorbs = nil
+  m.heal_absorbs_known = false
+  m.dist = dist
+  m.pos_valid = pos_valid
+  m.in_range = in_range
+  m.in_los = st.u_in_los
+  m.pos = pos
+  m.dead = is_dead
+  m.ghost = is_ghost
+  m.feigning = is_feigning
+  m.alive = (not is_dead) and (not is_ghost) and (not is_feigning) and (connected ~= false)
+  m.is_visible = is_vis
+  m.connected = connected
+  m.connection_source = conn_source
+  m.subgroup = subgroup
+  m.subgroup_source = sub_source
+  m.hot_count = hot_count
+  m.hot_min_remaining = (hot_min_rem < math.huge) and hot_min_rem or 0
+  m.absorb_buff_count = abs_count
+  m.has_absorb = (shield_n > 0 or abs_count > 0)
+  m.last_seen = now
+
+  roster.members[count] = m
+  roster.by_key[key] = m
+  local sg = roster.subgroups[subgroup]
+  sg[#sg + 1] = m
+  if role == GroupModel.ROLES.TANK then
+    roster.tanks[#roster.tanks + 1] = m
+  elseif role == GroupModel.ROLES.HEALER then
+    roster.healers[#roster.healers + 1] = m
+  else
+    roster.dps[#roster.dps + 1] = m
+  end
+
+  if not connected then
+    st.disconnected_count = st.disconnected_count + 1
+  end
+  if is_dead or is_ghost then
+    st.dead_count = st.dead_count + 1
+  else
+    st.alive_count = st.alive_count + 1
+    st.sum_hp_pct = st.sum_hp_pct + hp_pct
+    if hp_pct < 99.5 then
+      st.injured_count = st.injured_count + 1
+    end
+    if in_range then
+      st.in_range_count = st.in_range_count + 1
+    elseif connected then
+      st.out_of_range_count = st.out_of_range_count + 1
+    end
+    if st.u_in_los then
+      st.in_los_count = st.in_los_count + 1
+    end
+    if connected and hp_pct < st.lowest_hp_pct then
+      st.lowest_hp_pct = hp_pct
+      st.lowest_member = m
+    elseif connected and st.lowest_member == nil then
+      st.lowest_hp_pct = hp_pct
+      st.lowest_member = m
+    end
+  end
+
+  if count > self._prev_count or self._prev_keys[count] ~= key or self._prev_subs[count] ~= subgroup then
+    self._membership_dirty = true
+  end
+  self._cur_keys_tmp[count] = key
+  self._cur_subs_tmp[count] = subgroup
+end
+
+local function reset_scan_accumulators(self, roster, st)
+  local old_members = roster.members
+  local by_key = roster.by_key
+  local seen_keys = self._seen_keys
+  for i = #old_members, 1, -1 do
+    local om = old_members[i]
+    if om ~= nil and om.key ~= nil then
+      by_key[om.key] = nil
+      seen_keys[om.key] = nil
+    end
+    old_members[i] = nil
+  end
+  clear_array(roster.tanks)
+  clear_array(roster.healers)
+  clear_array(roster.dps)
+  for g = 1, MAX_SUBGROUPS do
+    clear_array(roster.subgroups[g])
+  end
+  clear_array(self._hash_parts)
+  self._membership_dirty = false
+  st.count = 0
+  st.alive_count = 0
+  st.dead_count = 0
+  st.disconnected_count = 0
+  st.in_range_count = 0
+  st.out_of_range_count = 0
+  st.in_los_count = 0
+  st.injured_count = 0
+  st.sum_hp_pct = 0
+  st.lowest_hp_pct = 100
+  st.lowest_member = nil
+  st.native_sub_count = 0
+  st.native_conn_count = 0
+  st.any_inc_known = false
+  st.me_included = false
+end
+
+local function scan_one_unit_fast(self, roster, u, raw_idx, st)
+  if u == nil or st.count >= st.max_group then return end
+  local a = st.a
+  local me = st.me
+  local is_self = (me ~= nil and u == me)
+  if is_self then st.me_included = true end
+
+  local entry = self._probe_cache[u]
+  local probe_sub, probe_conn
+  if entry ~= nil and st.now >= entry.at and (st.now - entry.at) < PROBE_CACHE_TTL_SEC then
+    probe_sub, probe_conn = entry.sub_ok, entry.conn_ok
+  else
+    probe_sub, probe_conn = probe_unit_optionals_m(self, a, u, st.now)
+  end
+
+  local valid, visible, dead, ghost, feigning, hp, max_hp, shield, pos,
+    name, class_id, spec_id, role_id, has_buffs, raw_buffs, has_debuffs, raw_debuffs,
+    raw_sub, raw_conn = read_member_fast(u, probe_sub, probe_conn)
+  if valid == false then return end
+
+  local inc_known, inc_total, inc_phys, inc_mag = false, 0, 0, 0
+  if st.has_hp_pred then
+    local t_dmg, p_dmg, m_dmg = a:get_incoming_damage(u, 3.0)
+    inc_total = math.max(0, Util.safe_num(t_dmg, 0))
+    inc_phys = math.max(0, Util.safe_num(p_dmg, 0))
+    inc_mag = math.max(0, Util.safe_num(m_dmg, 0))
+    inc_known = true
+  end
+
+  local dist, pv = compute_dist(st.player_pos, pos, is_self)
+  local in_los = true
+  if (not is_self) and st.has_los_cap and (dead ~= true) and (ghost ~= true) and pv and dist <= st.healing_range then
+    local conn_ok = (not probe_conn) or (raw_conn ~= false)
+    if conn_ok and a:is_line_of_sight(me, u) == false then
+      in_los = false
+    end
+  end
+
+  local role = role_id_to_name(role_id, st.role_enums)
+  if role == GroupModel.ROLES.UNKNOWN and st.get_unit_role_fn ~= nil then
+    local gr = st.get_unit_role_fn(a, u)
+    if type(gr) == "string" then
+      role = role_id_to_name(gr, st.role_enums)
+    end
+  end
+
+  st.u_is_self = is_self
+  st.u_probe_sub = probe_sub
+  st.u_probe_conn = probe_conn
+  st.u_visible = visible
+  st.u_dead = dead
+  st.u_ghost = ghost
+  st.u_feigning = feigning
+  st.u_hp = hp
+  st.u_max_hp = max_hp
+  st.u_shield = shield
+  st.u_pos = pos
+  st.u_name = name
+  st.u_class_id = class_id
+  st.u_spec_id = spec_id
+  st.u_role = role
+  st.u_has_buffs = has_buffs
+  st.u_raw_buffs = raw_buffs
+  st.u_has_debuffs = has_debuffs
+  st.u_raw_debuffs = raw_debuffs
+  st.u_raw_sub = raw_sub
+  st.u_raw_conn = raw_conn
+  st.u_inc_known = inc_known
+  st.u_inc_total = inc_total
+  st.u_inc_phys = inc_phys
+  st.u_inc_mag = inc_mag
+  st.u_dist = dist
+  st.u_pos_valid = pv
+  st.u_in_los = in_los
+  populate_member_record(self, roster, u, raw_idx, st)
+end
+
+local function scan_all_units_fast(self, roster, raw_allies, st)
+  local n = #raw_allies
+  local max_g = st.max_group
+  for i = 1, n do
+    if st.count >= max_g then break end
+    scan_one_unit_fast(self, roster, raw_allies[i], i, st)
+  end
+  if not st.me_included and st.me ~= nil and st.count < max_g then
+    scan_one_unit_fast(self, roster, st.me, 0, st)
+  end
+end
+
+local function scan_one_unit_safe(self, roster, u, raw_idx, st)
+  if u == nil or st.count >= st.max_group then return end
+  local a = st.a
+  local me = st.me
+  local is_self = (me ~= nil and u == me)
+  if is_self then st.me_included = true end
+
+  local probe_sub, probe_conn = probe_unit_optionals_m(self, a, u, st.now)
+  local ok_fast, valid, visible, dead, ghost, feigning, hp, max_hp, shield, pos,
+    name, class_id, spec_id, role_id, has_buffs, raw_buffs, has_debuffs, raw_debuffs,
+    raw_sub, raw_conn = pcall(read_member_fast, u, probe_sub, probe_conn)
+
+  if not ok_fast then
+    self._fault_count = self._fault_count + 1
+    valid = Util.safe_method(u, "is_valid", false)
+    visible = Util.safe_method(u, "is_visible", true)
+    dead = Util.safe_method(u, "is_dead", false)
+    ghost = Util.safe_method(u, "is_ghost", false)
+    feigning = Util.safe_method(u, "is_feign_death", false)
+    hp = Util.safe_method(u, "get_health", 0)
+    max_hp = Util.safe_method(u, "get_max_health", 0)
+    shield = Util.safe_method(u, "get_total_shield", 0)
+    pos = Util.safe_method(u, "get_position", nil)
+    name = Util.safe_method(u, "get_name", "")
+    class_id = Util.safe_method(u, "get_class", 0)
+    spec_id = Util.safe_method(u, "get_specialization_id", 0)
+    role_id = Util.safe_method(u, "get_group_role", -1)
+    raw_buffs = Util.safe_method(u, "get_buffs", CALL_FAILED)
+    has_buffs = (raw_buffs ~= CALL_FAILED and type(raw_buffs) == "table")
+    raw_debuffs = Util.safe_method(u, "get_debuffs", CALL_FAILED)
+    has_debuffs = (raw_debuffs ~= CALL_FAILED and type(raw_debuffs) == "table")
+    raw_sub = probe_sub and Util.safe_method(u, "get_subgroup", nil) or nil
+    raw_conn = probe_conn and Util.safe_method(u, "is_connected", nil) or nil
+  end
+  if valid == false then return end
+
+  local inc_known, inc_total, inc_phys, inc_mag = false, 0, 0, 0
+  if st.has_hp_pred then
+    local ok_id, t_dmg, p_dmg, m_dmg = pcall(a.get_incoming_damage, a, u, 3.0)
+    if ok_id then
+      inc_total = math.max(0, Util.safe_num(t_dmg, 0))
+      inc_phys = math.max(0, Util.safe_num(p_dmg, 0))
+      inc_mag = math.max(0, Util.safe_num(m_dmg, 0))
+      inc_known = true
+    end
+  end
+
+  local dist, pv = compute_dist(st.player_pos, pos, is_self)
+  local in_los = true
+  if (not is_self) and st.has_los_cap and (dead ~= true) and (ghost ~= true) and pv and dist <= st.healing_range then
+    local conn_ok = (not probe_conn) or (raw_conn ~= false)
+    if conn_ok then
+      local ok_los, los_res = pcall(a.is_line_of_sight, a, me, u)
+      if ok_los and los_res == false then
+        in_los = false
+      end
+    end
+  end
+
+  local role = role_id_to_name(role_id, st.role_enums)
+  if role == GroupModel.ROLES.UNKNOWN and st.get_unit_role_fn ~= nil then
+    local ok_gr, gr = pcall(st.get_unit_role_fn, a, u)
+    if ok_gr and type(gr) == "string" then
+      role = role_id_to_name(gr, st.role_enums)
+    end
+  end
+
+  st.u_is_self = is_self
+  st.u_probe_sub = probe_sub
+  st.u_probe_conn = probe_conn
+  st.u_visible = visible
+  st.u_dead = dead
+  st.u_ghost = ghost
+  st.u_feigning = feigning
+  st.u_hp = hp
+  st.u_max_hp = max_hp
+  st.u_shield = shield
+  st.u_pos = pos
+  st.u_name = name
+  st.u_class_id = class_id
+  st.u_spec_id = spec_id
+  st.u_role = role
+  st.u_has_buffs = has_buffs
+  st.u_raw_buffs = raw_buffs
+  st.u_has_debuffs = has_debuffs
+  st.u_raw_debuffs = raw_debuffs
+  st.u_raw_sub = raw_sub
+  st.u_raw_conn = raw_conn
+  st.u_inc_known = inc_known
+  st.u_inc_total = inc_total
+  st.u_inc_phys = inc_phys
+  st.u_inc_mag = inc_mag
+  st.u_dist = dist
+  st.u_pos_valid = pv
+  st.u_in_los = in_los
+  populate_member_record(self, roster, u, raw_idx, st)
+end
+
+local function scan_all_units_safe(self, roster, raw_allies, st)
+  local n = #raw_allies
+  local max_g = st.max_group
+  for i = 1, n do
+    if st.count >= max_g then break end
+    scan_one_unit_safe(self, roster, raw_allies[i], i, st)
+  end
+  if not st.me_included and st.me ~= nil and st.count < max_g then
+    scan_one_unit_safe(self, roster, st.me, 0, st)
+  end
+end
+
 function M.new(adapter)
   local inst = {
     _adapter = adapter,
@@ -372,6 +976,16 @@ function M.new(adapter)
     self._spec_sets_key = nil
     self._spec_sets_s3 = nil
     self._spec_sets_cached_at = nil
+    self._spec_sets_dynamic = true
+    for i = 1, #self._member_pool do
+      local pm = self._member_pool[i]
+      if pm ~= nil then
+        clear_table(pm.hots)
+        clear_table(pm.absorbs)
+        pm.hot_count = 0
+        pm.absorb_buff_count = 0
+      end
+    end
     clear_array(self._prev_keys)
     clear_array(self._prev_subs)
     self._prev_count = -1
@@ -459,12 +1073,15 @@ function M.new(adapter)
       self._buff_type_cached_at = now
     end
 
-    -- Spec-declared tracking sets (cached per spec/season with 2s TTL; zero hardcoded spec IDs)
+    -- Spec-declared tracking sets (skip 2s rebuild when all sources are static tables/nil)
     local spec_key = (type(active_spec) == "table") and (active_spec.id or active_spec.key) or nil
     local s3_flag = (type(cfg) == "table") and (cfg.seasonMode == "season3_ptr" or cfg.season3Experimental == true) or false
-    if self._spec_sets_key ~= spec_key or self._spec_sets_s3 ~= s3_flag
-        or self._spec_sets_cached_at == nil or now < self._spec_sets_cached_at
-        or (now - self._spec_sets_cached_at) >= 2.0 then
+    local need_sets = (self._spec_sets_key ~= spec_key or self._spec_sets_s3 ~= s3_flag
+      or self._spec_sets_cached_at == nil or now < self._spec_sets_cached_at)
+    if not need_sets and self._spec_sets_dynamic ~= false and (now - self._spec_sets_cached_at) >= 2.0 then
+      need_sets = true
+    end
+    if need_sets then
       local hook_ctx = { combat = combat_state, cfg = cfg, adapter = a }
       local hot_src = active_spec and (active_spec.hot_aura_ids or (active_spec.combat_state_hooks and active_spec.combat_state_hooks.hot_aura_ids)) or nil
       local abs_src = active_spec and active_spec.external_absorb_ids or nil
@@ -472,6 +1089,7 @@ function M.new(adapter)
       normalize_id_set(hot_src, hook_ctx, self._hot_id_set)
       normalize_id_set(abs_src, hook_ctx, self._absorb_id_set)
       normalize_dispel_caps(disp_src, hook_ctx, self._dispel_caps)
+      self._spec_sets_dynamic = (type(hot_src) == "function" or type(abs_src) == "function" or type(disp_src) == "function")
       self._spec_sets_key = spec_key
       self._spec_sets_s3 = s3_flag
       self._spec_sets_cached_at = now
@@ -494,16 +1112,18 @@ function M.new(adapter)
     if merged_allies == nil then
       merged_allies = {}
       self._merged_allies = merged_allies
-    else
-      clear_array(merged_allies)
     end
     local seen_units = self._seen_units
     if seen_units == nil then
       seen_units = {}
       self._seen_units = seen_units
     else
-      clear_table(seen_units)
+      for i = 1, #merged_allies do
+        local u = merged_allies[i]
+        if u ~= nil then seen_units[u] = nil end
+      end
     end
+    clear_array(merged_allies)
     local merged_n = 0
     if type(raw_allies) == "table" then
       for i = 1, #raw_allies do
@@ -558,419 +1178,54 @@ function M.new(adapter)
     end
     raw_allies = merged_allies
 
-    -- Reset pooled roster containers
-    clear_array(roster.members)
-    clear_table(roster.by_key)
-    clear_array(roster.tanks)
-    clear_array(roster.healers)
-    clear_array(roster.dps)
-    for g = 1, MAX_SUBGROUPS do
-      clear_array(roster.subgroups[g])
+    local st = self._scan_st
+    if st == nil then
+      st = {}
+      self._scan_st = st
     end
-    clear_table(self._seen_keys)
-    clear_array(self._hash_parts)
+    if self._cur_keys_tmp == nil then self._cur_keys_tmp = {} end
+    if self._cur_subs_tmp == nil then self._cur_subs_tmp = {} end
+
+    st.a = a
+    st.me = me
+    st.now = now
+    st.gt_ms = gt_ms
+    st.player_pos = player_pos
+    st.player_name = player_name
+    st.max_group = max_group
+    st.healing_range = healing_range
+    st.disconnect_grace = disconnect_grace
+    st.has_hp_pred = has_hp_pred
+    st.has_los_cap = has_los_cap
+    st.role_enums = role_enums
+    st.get_unit_role_fn = (type(a.get_unit_role) == "function") and a.get_unit_role or nil
+    st.has_hot_watch = has_hot_watch
+    st.has_abs_watch = has_abs_watch
+    st.has_dispel_watch = has_dispel_watch
 
     local truncated = (#raw_allies > max_group)
-    local count = 0
-    local alive_count = 0
-    local dead_count = 0
-    local disconnected_count = 0
-    local in_range_count = 0
-    local out_of_range_count = 0
-    local in_los_count = 0
-    local injured_count = 0
-    local sum_hp_pct = 0
-    local lowest_hp_pct = 100
-    local lowest_member = nil
-    local native_sub_count = 0
-    local native_conn_count = 0
-    local any_inc_known = false
-    local me_included = false
-
-    local function process_unit(u, raw_idx)
-      if u == nil or count >= max_group then
-        return
-      end
-      local is_self = (me ~= nil and u == me)
-      if is_self then me_included = true end
-
-      local probe_sub, probe_conn = probe_unit_optionals(a, u, now)
-
-      local ok_fast, valid, visible, dead, ghost, feigning, hp, max_hp, shield, pos,
-        name, class_id, spec_id, role_id, has_buffs, raw_buffs, has_debuffs, raw_debuffs,
-        raw_sub, raw_conn = pcall(read_member_fast, u, probe_sub, probe_conn)
-
-      if not ok_fast then
-        self._fault_count = self._fault_count + 1
-        valid = Util.safe_method(u, "is_valid", false)
-        visible = Util.safe_method(u, "is_visible", true)
-        dead = Util.safe_method(u, "is_dead", false)
-        ghost = Util.safe_method(u, "is_ghost", false)
-        feigning = Util.safe_method(u, "is_feign_death", false)
-        hp = Util.safe_method(u, "get_health", 0)
-        max_hp = Util.safe_method(u, "get_max_health", 0)
-        shield = Util.safe_method(u, "get_total_shield", 0)
-        pos = Util.safe_method(u, "get_position", nil)
-        name = Util.safe_method(u, "get_name", "")
-        class_id = Util.safe_method(u, "get_class", 0)
-        spec_id = Util.safe_method(u, "get_specialization_id", 0)
-        role_id = Util.safe_method(u, "get_group_role", -1)
-        raw_buffs = Util.safe_method(u, "get_buffs", CALL_FAILED)
-        has_buffs = (raw_buffs ~= CALL_FAILED and type(raw_buffs) == "table")
-        raw_debuffs = Util.safe_method(u, "get_debuffs", CALL_FAILED)
-        has_debuffs = (raw_debuffs ~= CALL_FAILED and type(raw_debuffs) == "table")
-        if probe_sub then
-          raw_sub = Util.safe_method(u, "get_subgroup", nil)
-        else
-          raw_sub = nil
-        end
-        if probe_conn then
-          raw_conn = Util.safe_method(u, "is_connected", nil)
-        else
-          raw_conn = nil
-        end
-      end
-
-      if valid == false then
-        return
-      end
-
-      count = count + 1
-      local m = self._member_pool[count]
-      local m_pools = self._member_subpools[count]
-      if m == nil then
-        m = make_pooled_member()
-        self._member_pool[count] = m
-      end
-      if m_pools == nil then
-        m_pools = { hot = {}, absorb = {}, dispel = {} }
-        self._member_subpools[count] = m_pools
-      end
-
-      local uname = (type(name) == "string" and name ~= "") and name or ("Member" .. tostring(count))
-      local key = uname
-      if self._seen_keys[key] then
-        key = uname .. "#" .. tostring(raw_idx)
-      end
-      self._seen_keys[key] = true
-
-      local is_dead = (dead == true)
-      local is_ghost = (ghost == true)
-      local is_feigning = (feigning == true)
-      local is_vis = (visible ~= false)
-      local hp_n = math.max(0, Util.safe_num(hp, 0))
-      local max_hp_n = math.max(0, Util.safe_num(max_hp, 0))
-      local shield_n = math.max(0, Util.safe_num(shield, 0))
-
-      local hp_pct
-      if is_dead or is_ghost then
-        hp_pct = 0
-      elseif max_hp_n > 0 then
-        hp_pct = Util.clamp((hp_n / max_hp_n) * 100, 0, 100)
-      else
-        hp_pct = 100
-      end
-
-      -- Incoming damage from health_prediction when available; never fabricate
-      local inc_total, inc_phys, inc_mag = 0, 0, 0
-      local inc_known = false
-      if has_hp_pred then
-        local ok_id, t_dmg, p_dmg, m_dmg = pcall(a.get_incoming_damage, a, u, 3.0)
-        if ok_id then
-          inc_total = math.max(0, Util.safe_num(t_dmg, 0))
-          inc_phys = math.max(0, Util.safe_num(p_dmg, 0))
-          inc_mag = math.max(0, Util.safe_num(m_dmg, 0))
-          inc_known = true
-          any_inc_known = true
-        end
-      end
-
-      local ehp
-      if is_dead or is_ghost then
-        ehp = 0
-      elseif inc_known then
-        ehp = math.max(0, hp_n + shield_n - inc_total)
-      else
-        ehp = math.max(0, hp_n + shield_n)
-      end
-      local ehp_pct = (max_hp_n > 0) and math.max(0, (ehp / max_hp_n) * 100) or ((is_dead or is_ghost) and 0 or 100)
-
-      local dist, pos_valid = compute_dist(player_pos, pos, is_self)
-      if is_self and type(pos) ~= "table" and type(player_pos) == "table" then
-        pos = player_pos
-      end
-      local in_range = pos_valid and (dist <= healing_range)
-
-      -- Subgroup: native if available and valid 1..8, else deterministic virtual 5-player index
-      local subgroup = math.floor((count - 1) / SUBGROUP_SIZE) + 1
-      if subgroup > MAX_SUBGROUPS then subgroup = MAX_SUBGROUPS end
-      local sub_source = "virtual_index"
-      if probe_sub and is_finite(raw_sub) then
-        local s_int = math.floor(raw_sub)
-        if s_int >= 1 and s_int <= MAX_SUBGROUPS then
-          subgroup = s_int
-          sub_source = "native"
-          native_sub_count = native_sub_count + 1
-        end
-      end
-
-      -- Connectivity: native if available, else inferred after disconnectGraceSec
-      local connected = true
-      local conn_source = "inferred_from_visibility"
-      if probe_conn and type(raw_conn) == "boolean" then
-        connected = raw_conn
-        conn_source = "native"
-        native_conn_count = native_conn_count + 1
-        if self._missing_since[key] ~= nil then
-          self._missing_since[key] = nil
-          self._missing_count = math.max(0, self._missing_count - 1)
-        end
-      else
-        if (not is_vis) or (not pos_valid) then
-          local since = self._missing_since[key]
-          if since == nil then
-            if self._missing_count >= 64 then
-              clear_table(self._missing_since)
-              self._missing_count = 0
-            end
-            self._missing_since[key] = now
-            self._missing_count = self._missing_count + 1
-            since = now
-          end
-          if (now - since) >= disconnect_grace then
-            connected = false
-          end
-        elseif self._missing_since[key] ~= nil then
-          self._missing_since[key] = nil
-          self._missing_count = math.max(0, self._missing_count - 1)
-        end
-      end
-
-      -- LOS check only for alive, connected, in-range non-self members to keep 40p fast
-      local in_los = true
-      if (not is_self) and has_los_cap and connected and (not is_dead) and (not is_ghost) and in_range then
-        local ok_los, los_res = pcall(a.is_line_of_sight, a, me, u)
-        if ok_los and los_res == false then
-          in_los = false
-        end
-      end
-
-      local role = role_id_to_name(role_id, role_enums)
-      if role == GroupModel.ROLES.UNKNOWN and type(a.get_unit_role) == "function" then
-        local ok_gr, gr = pcall(a.get_unit_role, a, u)
-        if ok_gr and type(gr) == "string" then
-          role = role_id_to_name(gr, role_enums)
-        end
-      end
-
-      -- Index buffs/debuffs (strict primary empty-table semantics)
-      if has_buffs and type(raw_buffs) == "table" then
-        CombatState.index_aura_list(raw_buffs, now, "buff", gt_ms, false, m.buffs, m.buff_list, me)
-      else
-        CombatState.index_unit_auras(u, now, "buff", gt_ms, m.buffs, m.buff_list, me)
-      end
-      if has_debuffs and type(raw_debuffs) == "table" then
-        CombatState.index_aura_list(raw_debuffs, now, "debuff", gt_ms, false, m.debuffs, m.debuff_list, me)
-      else
-        CombatState.index_unit_auras(u, now, "debuff", gt_ms, m.debuffs, m.debuff_list, me)
-      end
-
-      -- Track player-cast HoTs directly from buff_list so another healer's longer HoT never shadows ours
-      clear_table(m.hots)
-      clear_table(m.absorbs)
-      local hot_count = 0
-      local hot_min_rem = math.huge
-      local abs_count = 0
-      if has_hot_watch or has_abs_watch then
-        local bl = m.buff_list
-        local hot_pool = m_pools.hot
-        local abs_pool = m_pools.absorb
-        for bi = 1, #bl do
-          local aura = bl[bi]
-          local sid = aura.spell_id
-          if has_hot_watch and self._hot_id_set[sid] ~= nil then
-            local is_mine, verified = is_caster_player(aura.caster, me, player_name)
-            if is_mine or (not verified) then
-              local prev_hot = m.hots[sid]
-              if prev_hot == nil or (is_mine and not prev_hot.is_mine) or (aura.remaining > prev_hot.remaining) then
-                local hrec = prev_hot
-                if hrec == nil then
-                  hot_count = hot_count + 1
-                  hrec = hot_pool[hot_count]
-                  if hrec == nil then
-                    hrec = {}
-                    hot_pool[hot_count] = hrec
-                  end
-                  m.hots[sid] = hrec
-                end
-                hrec.spell_id = sid
-                hrec.name = aura.name
-                hrec.remaining = aura.remaining
-                hrec.duration = aura.duration
-                hrec.stacks = aura.stacks
-                hrec.caster_verified = verified
-                hrec.is_mine = is_mine
-                if aura.remaining > 0 and aura.remaining < hot_min_rem then
-                  hot_min_rem = aura.remaining
-                end
-              end
-            end
-          end
-          if has_abs_watch and self._absorb_id_set[sid] ~= nil then
-            local arec = m.absorbs[sid]
-            if arec == nil then
-              abs_count = abs_count + 1
-              arec = abs_pool[abs_count]
-              if arec == nil then
-                arec = {}
-                abs_pool[abs_count] = arec
-              end
-              m.absorbs[sid] = arec
-            end
-            arec.spell_id = sid
-            arec.name = aura.name
-            arec.remaining = aura.remaining
-            arec.duration = aura.duration
-            arec.stacks = aura.stacks
-          end
-        end
-      end
-
-      -- Track dispellable debuffs using adapter:buff_types() + spec dispel_capabilities (no numeric guesses!)
-      local prev_dn = #m.dispellable_debuffs
-      local dn = 0
-      if has_dispel_watch then
-        local dl = m.debuff_list
-        local dpool = m_pools.dispel
-        for di = 1, #dl do
-          local aura = dl[di]
-          local dtype = resolve_dispel_type(aura, self._buff_type_rev)
-          if dtype ~= nil and self._dispel_caps[dtype] == true then
-            dn = dn + 1
-            local drec = dpool[dn]
-            if drec == nil then
-              drec = {}
-              dpool[dn] = drec
-            end
-            drec.spell_id = aura.spell_id
-            drec.name = aura.name
-            drec.type = aura.type
-            drec.type_name = string.upper(dtype)
-            drec.dispel_type = dtype
-            drec.remaining = aura.remaining
-            drec.duration = aura.duration
-            drec.stacks = aura.stacks
-            m.dispellable_debuffs[dn] = drec
-          end
-        end
-      end
-      for di = prev_dn, dn + 1, -1 do
-        m.dispellable_debuffs[di] = nil
-      end
-
-      -- Write normalized member record
-      m.unit = u
-      m.key = key
-      m.name = uname
-      m.class_id = Util.safe_num(class_id, 0)
-      m.spec_id = Util.safe_num(spec_id, 0)
-      m.role = role
-      m.is_player = true
-      m.is_self = is_self
-      m.hp = hp_n
-      m.max_hp = max_hp_n
-      m.hp_pct = hp_pct
-      m.shield = shield_n
-      m.effective_hp = ehp
-      m.effective_hp_pct = ehp_pct
-      m.incoming_damage = inc_total
-      m.incoming_damage_physical = inc_phys
-      m.incoming_damage_magical = inc_mag
-      m.incoming_damage_known = inc_known
-      m.incoming_heals = nil
-      m.incoming_heals_known = false
-      m.heal_absorbs = nil
-      m.heal_absorbs_known = false
-      m.dist = dist
-      m.pos_valid = pos_valid
-      m.in_range = in_range
-      m.in_los = in_los
-      m.pos = pos
-      m.dead = is_dead
-      m.ghost = is_ghost
-      m.feigning = is_feigning
-      m.alive = (not is_dead) and (not is_ghost) and (not is_feigning) and (connected ~= false)
-      m.is_visible = is_vis
-      m.connected = connected
-      m.connection_source = conn_source
-      m.subgroup = subgroup
-      m.subgroup_source = sub_source
-      m.hot_count = hot_count
-      m.hot_min_remaining = (hot_min_rem < math.huge) and hot_min_rem or 0
-      m.absorb_buff_count = abs_count
-      m.has_absorb = (shield_n > 0 or abs_count > 0)
-      m.last_seen = now
-
-      -- Register into roster indexes
-      roster.members[count] = m
-      roster.by_key[key] = m
-      local sg = roster.subgroups[subgroup]
-      sg[#sg + 1] = m
-      if role == GroupModel.ROLES.TANK then
-        roster.tanks[#roster.tanks + 1] = m
-      elseif role == GroupModel.ROLES.HEALER then
-        roster.healers[#roster.healers + 1] = m
-      else
-        roster.dps[#roster.dps + 1] = m
-      end
-
-      if not connected then
-        disconnected_count = disconnected_count + 1
-      end
-      if is_dead or is_ghost then
-        dead_count = dead_count + 1
-      else
-        alive_count = alive_count + 1
-        sum_hp_pct = sum_hp_pct + hp_pct
-        if hp_pct < 99.5 then
-          injured_count = injured_count + 1
-        end
-        if in_range then
-          in_range_count = in_range_count + 1
-        elseif connected then
-          out_of_range_count = out_of_range_count + 1
-        end
-        if in_los then
-          in_los_count = in_los_count + 1
-        end
-        if connected and hp_pct < lowest_hp_pct then
-          lowest_hp_pct = hp_pct
-          lowest_member = m
-        elseif connected and lowest_member == nil then
-          lowest_hp_pct = hp_pct
-          lowest_member = m
-        end
-      end
-
-      if count > self._prev_count or self._prev_keys[count] ~= key or self._prev_subs[count] ~= subgroup then
-        self._membership_dirty = true
-      end
-      self._cur_keys_tmp = self._cur_keys_tmp or {}
-      self._cur_subs_tmp = self._cur_subs_tmp or {}
-      self._cur_keys_tmp[count] = key
-      self._cur_subs_tmp[count] = subgroup
+    reset_scan_accumulators(self, roster, st)
+    local ok_batch = pcall(scan_all_units_fast, self, roster, raw_allies, st)
+    if not ok_batch then
+      self._fault_count = self._fault_count + 1
+      reset_scan_accumulators(self, roster, st)
+      scan_all_units_safe(self, roster, raw_allies, st)
     end
 
-    self._membership_dirty = false
-    for i = 1, #raw_allies do
-      if count >= max_group then
-        break
-      end
-      process_unit(raw_allies[i], i)
-    end
-    if not me_included and me ~= nil and count < max_group then
-      process_unit(me, 0)
-    end
+    local count = st.count
+    local alive_count = st.alive_count
+    local dead_count = st.dead_count
+    local disconnected_count = st.disconnected_count
+    local in_range_count = st.in_range_count
+    local out_of_range_count = st.out_of_range_count
+    local in_los_count = st.in_los_count
+    local injured_count = st.injured_count
+    local sum_hp_pct = st.sum_hp_pct
+    local lowest_hp_pct = st.lowest_hp_pct
+    local lowest_member = st.lowest_member
+    local native_sub_count = st.native_sub_count
+    local native_conn_count = st.native_conn_count
+    local any_inc_known = st.any_inc_known
 
     -- Prune stale missing_since keys when count is non-trivial
     if self._missing_count > 0 then

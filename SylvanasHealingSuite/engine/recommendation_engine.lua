@@ -344,23 +344,26 @@ function M.new()
       return rec
     end
 
-    -- Call spec.recommend(ctx) inside fault boundary
-    local spec_ctx = {
-      combat = combat,
-      combat_state = c.combat_state,
-      group = group,
-      roster = group,
-      encounter = encounter,
-      health = health,
-      mana = mana,
-      cooldowns = cooldowns,
-      prediction = prediction,
-      spec_diag = c.spec_diag,
-      cfg = cfg,
-      adapter = adapter,
-      profile = c.profile,
-      now = c.now,
-    }
+    -- Call spec.recommend(ctx) inside fault boundary using pooled _spec_ctx
+    local spec_ctx = self._spec_ctx
+    if spec_ctx == nil then
+      spec_ctx = {}
+      self._spec_ctx = spec_ctx
+    end
+    spec_ctx.combat = combat
+    spec_ctx.combat_state = c.combat_state
+    spec_ctx.group = group
+    spec_ctx.roster = group
+    spec_ctx.encounter = encounter
+    spec_ctx.health = health
+    spec_ctx.mana = mana
+    spec_ctx.cooldowns = cooldowns
+    spec_ctx.prediction = prediction
+    spec_ctx.spec_diag = c.spec_diag
+    spec_ctx.cfg = cfg
+    spec_ctx.adapter = adapter
+    spec_ctx.profile = c.profile
+    spec_ctx.now = c.now
 
     local ok_sp, spec_res = pcall(invoke_spec_recommend, active_spec.recommend, spec_ctx)
     if not ok_sp then

@@ -202,6 +202,10 @@ function M.index_aura_list(raw_list, now, kind, game_time_ms, filter_by_flag, ou
   if type(out_list) == "table" then
     prev_list_n = #out_list
   end
+  if type(raw_list) == "table" and #raw_list == 0 and prev_list_n == 0
+      and type(map) == "table" and type(out_list) == "table" and INDEXED_AURA_MAPS[map] then
+    return map
+  end
   if type(map) == "table" then
     if out_list ~= nil and INDEXED_AURA_MAPS[map] then
       for i = 1, prev_list_n do
@@ -454,6 +458,7 @@ local function empty_state()
     buff_list = {},
     debuff_list = {},
     equipped_items = {},
+    enemies = nil,
     last_cast = nil,
     spec_data = nil,
     total_ticks = 0,
@@ -1025,6 +1030,7 @@ function M.new(adapter)
     st.now = now
     st.game_time_ms = gt_ms
     st.equipped_items = self:get_equipped_item_ids(me, now)
+    st.enemies = (type(optional_enemies) == "table") and optional_enemies or nil
     st.total_ticks = st.total_ticks + 1
     st.degraded = degraded
     st.fault_count = self._fault_count

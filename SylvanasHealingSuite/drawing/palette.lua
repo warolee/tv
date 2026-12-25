@@ -209,74 +209,84 @@ end
 
 --- Resolve a non-mutating scaled color getter for `preset_name` and `global_opacity`.
 --- Unknown presets fall back to `"default"`. Opacity is clamped to [0, 1].
-function M.resolve(preset_name, global_opacity)
-  local name = "default"
-  if type(preset_name) == "string" and PRESETS[preset_name] ~= nil then
-    name = preset_name
-  end
-  local base_table = PRESETS[name]
-  local opacity = clamp(global_opacity, 0, 1, 1.0)
+local RESOLVER_CACHE = {}
 
-  local function lookup_base(role)
-    if type(role) == "string" and base_table[role] ~= nil then
-      return base_table[role]
-    end
-    return base_table.info
+local function resolver_lookup_base(resolver, role)
+  local base_table = resolver._base
+  if type(role) == "string" and base_table[role] ~= nil then
+    return base_table[role]
   end
+  return base_table.info
+end
 
+local function make_resolver(name, base_table, opacity)
   local resolver = {
     name = name,
     opacity = opacity,
+    _base = base_table,
   }
 
-  --- Return a fresh `{ r, g, b, a }` scaled by `global_opacity * (alpha_mult or 1)`.
-  --- Supports both `p.get(role, alpha_mult)` and `p:get(role, alpha_mult)`.
-  function resolver.get(arg1, arg2, arg3)
+  local mt = {
+    __call = function(self, role, alpha_mult)
+      local mult = self.opacity * clamp(alpha_mult, 0, 1, 1.0)
+      return copy_scaled(resolver_lookup_base(self, role), mult)
+    end,
+  }
+
+  local function r_get(arg1, arg2, arg3)
     local role = arg1
     local alpha_mult = arg2
     if arg1 == resolver then
       role = arg2
       alpha_mult = arg3
     end
-    local mult = opacity * clamp(alpha_mult, 0, 1, 1.0)
-    return copy_scaled(lookup_base(role), mult)
+    local mult = resolver.opacity * clamp(alpha_mult, 0, 1, 1.0)
+    return copy_scaled(resolver_lookup_base(resolver, role), mult)
   end
 
-  --- Return a fresh `{ r, g, b, a }` with explicit 0..255 base alpha scaled by `global_opacity`.
-  --- Supports both `p.abs(role, alpha_255)` and `p:abs(role, alpha_255)`.
-  function resolver.abs(arg1, arg2, arg3)
+  local function r_abs(arg1, arg2, arg3)
     local role = arg1
     local alpha_255 = arg2
     if arg1 == resolver then
       role = arg2
       alpha_255 = arg3
     end
-    local base = lookup_base(role)
-    local a = clamp_byte(clamp(alpha_255, 0, 255, base.a) * opacity)
+    local base = resolver_lookup_base(resolver, role)
+    local a = clamp_byte(clamp(alpha_255, 0, 255, base.a) * resolver.opacity)
     return { r = clamp_byte(base.r), g = clamp_byte(base.g), b = clamp_byte(base.b), a = a }
   end
 
-  --- Return a fresh table mapping every semantic role to its opacity-scaled RGBA copy.
-  function resolver.as_table()
+  local function r_as_table()
+    local bt = resolver._base
+    local op = resolver.opacity
     local out = {}
     for i = 1, #M.ROLES do
       local role = M.ROLES[i]
-      out[role] = copy_scaled(base_table[role], opacity)
+      out[role] = copy_scaled(bt[role], op)
     end
     return out
   end
 
-  function resolver.list_roles()
-    return M.list_roles()
+  resolver.get = r_get
+  resolver.abs = r_abs
+  resolver.as_table = r_as_table
+  resolver.list_roles = M.list_roles
+  setmetatable(resolver, mt)
+  return resolver
+end
+
+function M.resolve(preset_name, global_opacity)
+  local name = "default"
+  if type(preset_name) == "string" and PRESETS[preset_name] ~= nil then
+    name = preset_name
   end
-
-  setmetatable(resolver, {
-    __call = function(_, role, alpha_mult)
-      local mult = opacity * clamp(alpha_mult, 0, 1, 1.0)
-      return copy_scaled(lookup_base(role), mult)
-    end,
-  })
-
+  local opacity = clamp(global_opacity, 0, 1, 1.0)
+  local cached = RESOLVER_CACHE[name]
+  if cached ~= nil and cached.opacity == opacity then
+    return cached
+  end
+  local resolver = make_resolver(name, PRESETS[name], opacity)
+  RESOLVER_CACHE[name] = resolver
   return resolver
 end
 

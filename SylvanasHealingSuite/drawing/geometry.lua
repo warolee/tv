@@ -97,6 +97,25 @@ local function try_xyz(v)
   if not is_indexable(v) then
     return false, 0, 0, 0
   end
+  if type(v) == "table" and getmetatable(v) == nil then
+    local rx = v.x
+    if rx == nil then rx = v[1] end
+    local ry = v.y
+    if ry == nil then ry = v[2] end
+    if not (M.is_finite(rx) and M.is_finite(ry)) then
+      return false, 0, 0, 0
+    end
+    local rz = v.z
+    if rz == nil then rz = v[3] end
+    local z = 0
+    if rz ~= nil then
+      if not M.is_finite(rz) then
+        return false, 0, 0, 0
+      end
+      z = rz
+    end
+    return true, rx, ry, z
+  end
   local ok_x, rx = pcall(raw_get, v, "x")
   if not ok_x or rx == nil then
     ok_x, rx = pcall(raw_get, v, 1)
@@ -122,17 +141,26 @@ local function try_xyz(v)
   return true, rx, ry, z
 end
 
+local function construct_vec2(fx, fy)
+  if type(vec2.new) == "function" then
+    return vec2.new(fx, fy)
+  end
+  return vec2(fx, fy)
+end
+
+local function construct_vec3(fx, fy, fz)
+  if type(vec3.new) == "function" then
+    return vec3.new(fx, fy, fz)
+  end
+  return vec3(fx, fy, fz)
+end
+
 --- Construct a finite 2D vector using common/geometry/vector_2 when available.
 function M.V2(x, y)
   local fx = finite_or(x, 0)
   local fy = finite_or(y, 0)
   if HAVE_VEC2 then
-    local ok, v = pcall(function()
-      if type(vec2.new) == "function" then
-        return vec2.new(fx, fy)
-      end
-      return vec2(fx, fy)
-    end)
+    local ok, v = pcall(construct_vec2, fx, fy)
     if ok and v ~= nil then
       return v
     end
@@ -146,12 +174,7 @@ function M.V3(x, y, z)
   local fy = finite_or(y, 0)
   local fz = finite_or(z, 0)
   if HAVE_VEC3 then
-    local ok, v = pcall(function()
-      if type(vec3.new) == "function" then
-        return vec3.new(fx, fy, fz)
-      end
-      return vec3(fx, fy, fz)
-    end)
+    local ok, v = pcall(construct_vec3, fx, fy, fz)
     if ok and v ~= nil then
       return v
     end
@@ -164,6 +187,18 @@ end
 function M.xyz(v)
   if not is_indexable(v) then
     return 0, 0, 0
+  end
+  if type(v) == "table" and getmetatable(v) == nil then
+    local rx = v.x
+    if rx == nil then rx = v[1] end
+    local ry = v.y
+    if ry == nil then ry = v[2] end
+    local rz = v.z
+    if rz == nil then rz = v[3] end
+    local x = M.is_finite(rx) and rx or 0
+    local y = M.is_finite(ry) and ry or 0
+    local z = M.is_finite(rz) and rz or 0
+    return x, y, z
   end
   local ok_x, rx = pcall(raw_get, v, "x")
   if not ok_x or rx == nil then

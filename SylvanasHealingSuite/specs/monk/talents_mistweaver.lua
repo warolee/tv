@@ -318,6 +318,83 @@ local function detect_tier_set(adapter, buffs_map, cfg, s3_active)
   return ts
 end
 
+local function check_id_direct(has_fn, adapter, buffs_map, id_or_list)
+  if type(id_or_list) == "number" then
+    if id_or_list > 0 and (buffs_map[id_or_list] == true or has_fn(adapter, id_or_list) == true) then
+      return true
+    end
+    return false
+  end
+  if type(id_or_list) == "table" then
+    for i = 1, #id_or_list do
+      local sid = id_or_list[i]
+      if type(sid) == "number" and sid > 0 then
+        if buffs_map[sid] == true or has_fn(adapter, sid) == true then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function probe_all_talents_fast(adapter, has_fn, buffs_map, t)
+  local T = Spells.TALENTS
+  t.improved_detox = check_id_direct(has_fn, adapter, buffs_map, T.IMPROVED_DETOX)
+  t.sheiluns_gift = check_id_direct(has_fn, adapter, buffs_map, T.SHEILUNS_GIFT)
+  t.restoral = check_id_direct(has_fn, adapter, buffs_map, T.RESTORAL)
+  t.invoke_yulon = check_id_direct(has_fn, adapter, buffs_map, T.INVOKE_YULON)
+  t.invoke_chiji = check_id_direct(has_fn, adapter, buffs_map, T.INVOKE_CHIJI)
+  t.diffuse_magic = check_id_direct(has_fn, adapter, buffs_map, T.DIFFUSE_MAGIC)
+  t.mist_wrap = check_id_direct(has_fn, adapter, buffs_map, T.MIST_WRAP)
+  t.rushing_wind_kick = check_id_direct(has_fn, adapter, buffs_map, T.RUSHING_WIND_KICK)
+  t.jadefire_stomp = check_id_direct(has_fn, adapter, buffs_map, T.JADEFIRE_STOMP)
+  t.jadefire_teachings = check_id_direct(has_fn, adapter, buffs_map, T.JADEFIRE_TEACHINGS)
+  t.ancient_teachings = check_id_direct(has_fn, adapter, buffs_map, T.ANCIENT_TEACHINGS)
+  t.teachings_of_the_monastery = check_id_direct(has_fn, adapter, buffs_map, T.TEACHINGS_OF_THE_MONASTERY)
+  t.mastery_gust_of_mists = check_id_direct(has_fn, adapter, buffs_map, T.MASTERY_GUST_OF_MISTS)
+  t.spiritfont = check_id_direct(has_fn, adapter, buffs_map, T.SPIRITFONT)
+  t.vital_expenditure = check_id_direct(has_fn, adapter, buffs_map, T.VITAL_EXPENDITURE)
+  t.zen_pulse = check_id_direct(has_fn, adapter, buffs_map, T.ZEN_PULSE)
+  t.vivacious_vivification = check_id_direct(has_fn, adapter, buffs_map, T.VIVACIOUS_VIVIFICATION)
+  t.rising_mist = check_id_direct(has_fn, adapter, buffs_map, T.RISING_MIST)
+  t.rapid_diffusion = check_id_direct(has_fn, adapter, buffs_map, T.RAPID_DIFFUSION)
+  t.pool_of_mists = check_id_direct(has_fn, adapter, buffs_map, T.POOL_OF_MISTS)
+  t.focused_thunder = check_id_direct(has_fn, adapter, buffs_map, T.FOCUSED_THUNDER)
+  t.jade_bond = check_id_direct(has_fn, adapter, buffs_map, T.JADE_BOND)
+  t.tear_of_morning = check_id_direct(has_fn, adapter, buffs_map, T.TEAR_OF_MORNING)
+  t.chi_harmony = check_id_direct(has_fn, adapter, buffs_map, T.CHI_HARMONY)
+  t.enveloping_breath = check_id_direct(has_fn, adapter, buffs_map, T.ENVELOPING_BREATH)
+  t.yulons_grace = check_id_direct(has_fn, adapter, buffs_map, T.YULONS_GRACE)
+  t.resplendent_mist = check_id_direct(has_fn, adapter, buffs_map, T.RESPLENDENT_MIST)
+  t.way_of_the_crane = check_id_direct(has_fn, adapter, buffs_map, T.WAY_OF_THE_CRANE)
+  t.way_of_the_serpent = check_id_direct(has_fn, adapter, buffs_map, T.WAY_OF_THE_SERPENT)
+  t.emperors_elixir = check_id_direct(has_fn, adapter, buffs_map, T.EMPERORS_ELIXIR)
+  t.tranquil_tea = check_id_direct(has_fn, adapter, buffs_map, T.TRANQUIL_TEA)
+  t.energizing_brew = check_id_direct(has_fn, adapter, buffs_map, T.ENERGIZING_BREW)
+  t.refreshment = check_id_direct(has_fn, adapter, buffs_map, T.REFRESHMENT)
+  t.secret_infusion = check_id_direct(has_fn, adapter, buffs_map, T.SECRET_INFUSION)
+  t.dancing_mists = check_id_direct(has_fn, adapter, buffs_map, T.DANCING_MISTS)
+  t.burst_of_life = check_id_direct(has_fn, adapter, buffs_map, T.BURST_OF_LIFE)
+  t.chrysalis = check_id_direct(has_fn, adapter, buffs_map, T.CHRYSALIS)
+  t.mists_of_life = check_id_direct(has_fn, adapter, buffs_map, T.MISTS_OF_LIFE)
+  t.celestial_conduit = check_id_direct(has_fn, adapter, buffs_map, T.CELESTIAL_CONDUIT)
+  t.unity_within = check_id_direct(has_fn, adapter, buffs_map, T.UNITY_WITHIN)
+  t.heart_of_the_jade_serpent = check_id_direct(has_fn, adapter, buffs_map, T.HEART_OF_THE_JADE_SERPENT)
+  t.flight_of_the_red_crane = check_id_direct(has_fn, adapter, buffs_map, T.FLIGHT_OF_THE_RED_CRANE)
+  t.strength_of_the_black_ox = check_id_direct(has_fn, adapter, buffs_map, T.STRENGTH_OF_THE_BLACK_OX)
+  t.courage_of_the_white_tiger = check_id_direct(has_fn, adapter, buffs_map, T.COURAGE_OF_THE_WHITE_TIGER)
+  t.jade_sanctuary = check_id_direct(has_fn, adapter, buffs_map, T.JADE_SANCTUARY)
+  t.aspect_of_harmony = check_id_direct(has_fn, adapter, buffs_map, T.ASPECT_OF_HARMONY)
+  t.purified_spirit = check_id_direct(has_fn, adapter, buffs_map, T.PURIFIED_SPIRIT)
+  t.coalescence = check_id_direct(has_fn, adapter, buffs_map, T.COALESCENCE)
+  t.harmonic_surge = check_id_direct(has_fn, adapter, buffs_map, T.HARMONIC_SURGE)
+  t.overwhelming_force = check_id_direct(has_fn, adapter, buffs_map, T.OVERWHELMING_FORCE)
+  t.endless_draught = check_id_direct(has_fn, adapter, buffs_map, T.ENDLESS_DRAUGHT)
+  t.mantra_of_purity = check_id_direct(has_fn, adapter, buffs_map, T.MANTRA_OF_PURITY)
+  t.clarity_of_purpose = check_id_direct(has_fn, adapter, buffs_map, T.CLARITY_OF_PURPOSE)
+end
+
 --- Detect Mistweaver talents, Hero Tree, Apex mode, and dual-season tier set.
 --- Cache key incorporates season mode & tierSetOverride to prevent cross-season staleness.
 function M.detect(adapter, combat_state, cfg, opts)
@@ -359,68 +436,75 @@ function M.detect(adapter, combat_state, cfg, opts)
 
   local buffs_map = read_buffs_map(player, combat_state)
 
-  local t = {
-    -- Core utility / choices
-    improved_detox = has_any_spell(adapter, buffs_map, Spells.TALENTS.IMPROVED_DETOX),
-    sheiluns_gift = has_any_spell(adapter, buffs_map, Spells.TALENTS.SHEILUNS_GIFT),
-    restoral = has_any_spell(adapter, buffs_map, Spells.TALENTS.RESTORAL),
-    invoke_yulon = has_any_spell(adapter, buffs_map, Spells.TALENTS.INVOKE_YULON),
-    invoke_chiji = has_any_spell(adapter, buffs_map, Spells.TALENTS.INVOKE_CHIJI),
-    diffuse_magic = has_any_spell(adapter, buffs_map, Spells.TALENTS.DIFFUSE_MAGIC),
-    mist_wrap = has_any_spell(adapter, buffs_map, Spells.TALENTS.MIST_WRAP),
-
-    -- Fistweaving & Throughput
-    rushing_wind_kick = has_any_spell(adapter, buffs_map, Spells.TALENTS.RUSHING_WIND_KICK),
-    jadefire_stomp = has_any_spell(adapter, buffs_map, Spells.TALENTS.JADEFIRE_STOMP),
-    jadefire_teachings = has_any_spell(adapter, buffs_map, Spells.TALENTS.JADEFIRE_TEACHINGS),
-    ancient_teachings = has_any_spell(adapter, buffs_map, Spells.TALENTS.ANCIENT_TEACHINGS),
-    teachings_of_the_monastery = has_any_spell(adapter, buffs_map, Spells.TALENTS.TEACHINGS_OF_THE_MONASTERY),
-    mastery_gust_of_mists = has_any_spell(adapter, buffs_map, Spells.TALENTS.MASTERY_GUST_OF_MISTS),
-    spiritfont = has_any_spell(adapter, buffs_map, Spells.TALENTS.SPIRITFONT),
-    vital_expenditure = has_any_spell(adapter, buffs_map, Spells.TALENTS.VITAL_EXPENDITURE),
-    zen_pulse = has_any_spell(adapter, buffs_map, Spells.TALENTS.ZEN_PULSE),
-    vivacious_vivification = has_any_spell(adapter, buffs_map, Spells.TALENTS.VIVACIOUS_VIVIFICATION),
-    rising_mist = has_any_spell(adapter, buffs_map, Spells.TALENTS.RISING_MIST),
-    rapid_diffusion = has_any_spell(adapter, buffs_map, Spells.TALENTS.RAPID_DIFFUSION),
-    pool_of_mists = has_any_spell(adapter, buffs_map, Spells.TALENTS.POOL_OF_MISTS),
-    focused_thunder = has_any_spell(adapter, buffs_map, Spells.TALENTS.FOCUSED_THUNDER),
-    jade_bond = has_any_spell(adapter, buffs_map, Spells.TALENTS.JADE_BOND),
-    tear_of_morning = has_any_spell(adapter, buffs_map, Spells.TALENTS.TEAR_OF_MORNING),
-    chi_harmony = has_any_spell(adapter, buffs_map, Spells.TALENTS.CHI_HARMONY),
-    enveloping_breath = has_any_spell(adapter, buffs_map, Spells.TALENTS.ENVELOPING_BREATH),
-    yulons_grace = has_any_spell(adapter, buffs_map, Spells.TALENTS.YULONS_GRACE),
-    resplendent_mist = has_any_spell(adapter, buffs_map, Spells.TALENTS.RESPLENDENT_MIST),
-    way_of_the_crane = has_any_spell(adapter, buffs_map, Spells.TALENTS.WAY_OF_THE_CRANE),
-    way_of_the_serpent = has_any_spell(adapter, buffs_map, Spells.TALENTS.WAY_OF_THE_SERPENT),
-    emperors_elixir = has_any_spell(adapter, buffs_map, Spells.TALENTS.EMPERORS_ELIXIR),
-    tranquil_tea = has_any_spell(adapter, buffs_map, Spells.TALENTS.TRANQUIL_TEA),
-    energizing_brew = has_any_spell(adapter, buffs_map, Spells.TALENTS.ENERGIZING_BREW),
-    refreshment = has_any_spell(adapter, buffs_map, Spells.TALENTS.REFRESHMENT),
-    secret_infusion = has_any_spell(adapter, buffs_map, Spells.TALENTS.SECRET_INFUSION),
-    dancing_mists = has_any_spell(adapter, buffs_map, Spells.TALENTS.DANCING_MISTS),
-    burst_of_life = has_any_spell(adapter, buffs_map, Spells.TALENTS.BURST_OF_LIFE),
-    chrysalis = has_any_spell(adapter, buffs_map, Spells.TALENTS.CHRYSALIS),
-    mists_of_life = has_any_spell(adapter, buffs_map, Spells.TALENTS.MISTS_OF_LIFE),
-
-    -- Hero Tree: Conduit of the Celestials
-    celestial_conduit = has_any_spell(adapter, buffs_map, Spells.TALENTS.CELESTIAL_CONDUIT),
-    unity_within = has_any_spell(adapter, buffs_map, Spells.TALENTS.UNITY_WITHIN),
-    heart_of_the_jade_serpent = has_any_spell(adapter, buffs_map, Spells.TALENTS.HEART_OF_THE_JADE_SERPENT),
-    flight_of_the_red_crane = has_any_spell(adapter, buffs_map, Spells.TALENTS.FLIGHT_OF_THE_RED_CRANE),
-    strength_of_the_black_ox = has_any_spell(adapter, buffs_map, Spells.TALENTS.STRENGTH_OF_THE_BLACK_OX),
-    courage_of_the_white_tiger = has_any_spell(adapter, buffs_map, Spells.TALENTS.COURAGE_OF_THE_WHITE_TIGER),
-    jade_sanctuary = has_any_spell(adapter, buffs_map, Spells.TALENTS.JADE_SANCTUARY),
-
-    -- Hero Tree: Master of Harmony
-    aspect_of_harmony = has_any_spell(adapter, buffs_map, Spells.TALENTS.ASPECT_OF_HARMONY),
-    purified_spirit = has_any_spell(adapter, buffs_map, Spells.TALENTS.PURIFIED_SPIRIT),
-    coalescence = has_any_spell(adapter, buffs_map, Spells.TALENTS.COALESCENCE),
-    harmonic_surge = has_any_spell(adapter, buffs_map, Spells.TALENTS.HARMONIC_SURGE),
-    overwhelming_force = has_any_spell(adapter, buffs_map, Spells.TALENTS.OVERWHELMING_FORCE),
-    endless_draught = has_any_spell(adapter, buffs_map, Spells.TALENTS.ENDLESS_DRAUGHT),
-    mantra_of_purity = has_any_spell(adapter, buffs_map, Spells.TALENTS.MANTRA_OF_PURITY),
-    clarity_of_purpose = has_any_spell(adapter, buffs_map, Spells.TALENTS.CLARITY_OF_PURPOSE),
-  }
+  local t = {}
+  local has_fn = nil
+  local at = type(adapter)
+  if at == "table" or at == "userdata" then
+    if type(adapter.has_spell) == "function" then
+      has_fn = adapter.has_spell
+    elseif type(adapter.is_spell_learned) == "function" then
+      has_fn = adapter.is_spell_learned
+    end
+  end
+  local batched_ok = false
+  if has_fn ~= nil then
+    batched_ok = pcall(probe_all_talents_fast, adapter, has_fn, buffs_map, t)
+  end
+  if not batched_ok then
+    t.improved_detox = has_any_spell(adapter, buffs_map, Spells.TALENTS.IMPROVED_DETOX)
+    t.sheiluns_gift = has_any_spell(adapter, buffs_map, Spells.TALENTS.SHEILUNS_GIFT)
+    t.restoral = has_any_spell(adapter, buffs_map, Spells.TALENTS.RESTORAL)
+    t.invoke_yulon = has_any_spell(adapter, buffs_map, Spells.TALENTS.INVOKE_YULON)
+    t.invoke_chiji = has_any_spell(adapter, buffs_map, Spells.TALENTS.INVOKE_CHIJI)
+    t.diffuse_magic = has_any_spell(adapter, buffs_map, Spells.TALENTS.DIFFUSE_MAGIC)
+    t.mist_wrap = has_any_spell(adapter, buffs_map, Spells.TALENTS.MIST_WRAP)
+    t.rushing_wind_kick = has_any_spell(adapter, buffs_map, Spells.TALENTS.RUSHING_WIND_KICK)
+    t.jadefire_stomp = has_any_spell(adapter, buffs_map, Spells.TALENTS.JADEFIRE_STOMP)
+    t.jadefire_teachings = has_any_spell(adapter, buffs_map, Spells.TALENTS.JADEFIRE_TEACHINGS)
+    t.ancient_teachings = has_any_spell(adapter, buffs_map, Spells.TALENTS.ANCIENT_TEACHINGS)
+    t.teachings_of_the_monastery = has_any_spell(adapter, buffs_map, Spells.TALENTS.TEACHINGS_OF_THE_MONASTERY)
+    t.mastery_gust_of_mists = has_any_spell(adapter, buffs_map, Spells.TALENTS.MASTERY_GUST_OF_MISTS)
+    t.spiritfont = has_any_spell(adapter, buffs_map, Spells.TALENTS.SPIRITFONT)
+    t.vital_expenditure = has_any_spell(adapter, buffs_map, Spells.TALENTS.VITAL_EXPENDITURE)
+    t.zen_pulse = has_any_spell(adapter, buffs_map, Spells.TALENTS.ZEN_PULSE)
+    t.vivacious_vivification = has_any_spell(adapter, buffs_map, Spells.TALENTS.VIVACIOUS_VIVIFICATION)
+    t.rising_mist = has_any_spell(adapter, buffs_map, Spells.TALENTS.RISING_MIST)
+    t.rapid_diffusion = has_any_spell(adapter, buffs_map, Spells.TALENTS.RAPID_DIFFUSION)
+    t.pool_of_mists = has_any_spell(adapter, buffs_map, Spells.TALENTS.POOL_OF_MISTS)
+    t.focused_thunder = has_any_spell(adapter, buffs_map, Spells.TALENTS.FOCUSED_THUNDER)
+    t.jade_bond = has_any_spell(adapter, buffs_map, Spells.TALENTS.JADE_BOND)
+    t.tear_of_morning = has_any_spell(adapter, buffs_map, Spells.TALENTS.TEAR_OF_MORNING)
+    t.chi_harmony = has_any_spell(adapter, buffs_map, Spells.TALENTS.CHI_HARMONY)
+    t.enveloping_breath = has_any_spell(adapter, buffs_map, Spells.TALENTS.ENVELOPING_BREATH)
+    t.yulons_grace = has_any_spell(adapter, buffs_map, Spells.TALENTS.YULONS_GRACE)
+    t.resplendent_mist = has_any_spell(adapter, buffs_map, Spells.TALENTS.RESPLENDENT_MIST)
+    t.way_of_the_crane = has_any_spell(adapter, buffs_map, Spells.TALENTS.WAY_OF_THE_CRANE)
+    t.way_of_the_serpent = has_any_spell(adapter, buffs_map, Spells.TALENTS.WAY_OF_THE_SERPENT)
+    t.emperors_elixir = has_any_spell(adapter, buffs_map, Spells.TALENTS.EMPERORS_ELIXIR)
+    t.tranquil_tea = has_any_spell(adapter, buffs_map, Spells.TALENTS.TRANQUIL_TEA)
+    t.energizing_brew = has_any_spell(adapter, buffs_map, Spells.TALENTS.ENERGIZING_BREW)
+    t.refreshment = has_any_spell(adapter, buffs_map, Spells.TALENTS.REFRESHMENT)
+    t.secret_infusion = has_any_spell(adapter, buffs_map, Spells.TALENTS.SECRET_INFUSION)
+    t.dancing_mists = has_any_spell(adapter, buffs_map, Spells.TALENTS.DANCING_MISTS)
+    t.burst_of_life = has_any_spell(adapter, buffs_map, Spells.TALENTS.BURST_OF_LIFE)
+    t.chrysalis = has_any_spell(adapter, buffs_map, Spells.TALENTS.CHRYSALIS)
+    t.mists_of_life = has_any_spell(adapter, buffs_map, Spells.TALENTS.MISTS_OF_LIFE)
+    t.celestial_conduit = has_any_spell(adapter, buffs_map, Spells.TALENTS.CELESTIAL_CONDUIT)
+    t.unity_within = has_any_spell(adapter, buffs_map, Spells.TALENTS.UNITY_WITHIN)
+    t.heart_of_the_jade_serpent = has_any_spell(adapter, buffs_map, Spells.TALENTS.HEART_OF_THE_JADE_SERPENT)
+    t.flight_of_the_red_crane = has_any_spell(adapter, buffs_map, Spells.TALENTS.FLIGHT_OF_THE_RED_CRANE)
+    t.strength_of_the_black_ox = has_any_spell(adapter, buffs_map, Spells.TALENTS.STRENGTH_OF_THE_BLACK_OX)
+    t.courage_of_the_white_tiger = has_any_spell(adapter, buffs_map, Spells.TALENTS.COURAGE_OF_THE_WHITE_TIGER)
+    t.jade_sanctuary = has_any_spell(adapter, buffs_map, Spells.TALENTS.JADE_SANCTUARY)
+    t.aspect_of_harmony = has_any_spell(adapter, buffs_map, Spells.TALENTS.ASPECT_OF_HARMONY)
+    t.purified_spirit = has_any_spell(adapter, buffs_map, Spells.TALENTS.PURIFIED_SPIRIT)
+    t.coalescence = has_any_spell(adapter, buffs_map, Spells.TALENTS.COALESCENCE)
+    t.harmonic_surge = has_any_spell(adapter, buffs_map, Spells.TALENTS.HARMONIC_SURGE)
+    t.overwhelming_force = has_any_spell(adapter, buffs_map, Spells.TALENTS.OVERWHELMING_FORCE)
+    t.endless_draught = has_any_spell(adapter, buffs_map, Spells.TALENTS.ENDLESS_DRAUGHT)
+    t.mantra_of_purity = has_any_spell(adapter, buffs_map, Spells.TALENTS.MANTRA_OF_PURITY)
+    t.clarity_of_purpose = has_any_spell(adapter, buffs_map, Spells.TALENTS.CLARITY_OF_PURPOSE)
+  end
 
   -- Hero Tree scoring (allows clean detection even if only subset of nodes visible)
   local conduit_hits = 0

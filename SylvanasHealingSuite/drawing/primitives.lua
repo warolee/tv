@@ -39,6 +39,16 @@ local function has_valid_2d(p)
   if not is_indexable(p) then
     return false, 0, 0
   end
+  if type(p) == "table" and getmetatable(p) == nil then
+    local x = p.x
+    if x == nil then x = p[1] end
+    local y = p.y
+    if y == nil then y = p[2] end
+    if Geom.is_finite(x) and Geom.is_finite(y) then
+      return true, x, y
+    end
+    return false, 0, 0
+  end
   local ok_x, x = pcall(raw_get, p, "x")
   if not ok_x or x == nil then ok_x, x = pcall(raw_get, p, 1) end
   local ok_y, y = pcall(raw_get, p, "y")
@@ -52,6 +62,25 @@ end
 local function has_valid_3d(p)
   if not is_indexable(p) then
     return false, 0, 0, 0
+  end
+  if type(p) == "table" and getmetatable(p) == nil then
+    local x = p.x
+    if x == nil then x = p[1] end
+    local y = p.y
+    if y == nil then y = p[2] end
+    if not (Geom.is_finite(x) and Geom.is_finite(y)) then
+      return false, 0, 0, 0
+    end
+    local z = p.z
+    if z == nil then z = p[3] end
+    local fz = 0
+    if z ~= nil then
+      if not Geom.is_finite(z) then
+        return false, 0, 0, 0
+      end
+      fz = z
+    end
+    return true, x, y, fz
   end
   local ok_x, x = pcall(raw_get, p, "x")
   if not ok_x or x == nil then ok_x, x = pcall(raw_get, p, 1) end
@@ -103,6 +132,13 @@ end
 
 local function get_fn(g, fn_name)
   if not is_indexable(g) then
+    return nil
+  end
+  if type(g) == "table" and getmetatable(g) == nil then
+    local fn = g[fn_name]
+    if type(fn) == "function" then
+      return fn
+    end
     return nil
   end
   local ok, fn = pcall(raw_get, g, fn_name)
@@ -161,11 +197,26 @@ local function safe_w2s(g, pos, opts)
   return Geom.V2(x, y)
 end
 
+local function construct_color(r, g, b, a)
+  if type(color_lib.new) == "function" then return color_lib.new(r, g, b, a) end
+  if type(color_lib.rgba) == "function" then return color_lib.rgba(r, g, b, a) end
+  return color_lib(r, g, b, a)
+end
+
 --- Convert RGBA table into Sylvanas color object (when available) or clean RGBA table.
 --- Non-mutating; accepts `{ r, g, b, a }` or `{ r, g, b, a }` positional arrays.
 function M.to_color(c, alpha_mult)
   local r, g, b, a = 255, 255, 255, 255
-  if is_indexable(c) then
+  if type(c) == "table" and getmetatable(c) == nil then
+    local rv = c.r; if rv == nil then rv = c[1] end
+    local gv = c.g; if gv == nil then gv = c[2] end
+    local bv = c.b; if bv == nil then bv = c[3] end
+    local av = c.a; if av == nil then av = c[4] end
+    r = clamp_byte(rv, 255)
+    g = clamp_byte(gv, 255)
+    b = clamp_byte(bv, 255)
+    a = clamp_byte(av, 255)
+  elseif is_indexable(c) then
     local ok_r, rv = pcall(raw_get, c, "r"); if not ok_r or rv == nil then ok_r, rv = pcall(raw_get, c, 1) end
     local ok_g, gv = pcall(raw_get, c, "g"); if not ok_g or gv == nil then ok_g, gv = pcall(raw_get, c, 2) end
     local ok_b, bv = pcall(raw_get, c, "b"); if not ok_b or bv == nil then ok_b, bv = pcall(raw_get, c, 3) end
@@ -179,11 +230,7 @@ function M.to_color(c, alpha_mult)
     a = clamp_byte(a * clamp_num(alpha_mult, 0, 1, 1.0), a)
   end
   if HAVE_COLOR_LIB then
-    local ok, made = pcall(function()
-      if type(color_lib.new) == "function" then return color_lib.new(r, g, b, a) end
-      if type(color_lib.rgba) == "function" then return color_lib.rgba(r, g, b, a) end
-      return color_lib(r, g, b, a)
-    end)
+    local ok, made = pcall(construct_color, r, g, b, a)
     if ok and made ~= nil then
       return made
     end
