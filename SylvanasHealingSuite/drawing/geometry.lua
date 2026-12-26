@@ -9,6 +9,75 @@ local M = {}
 
 local TWO_PI = math.pi * 2
 
+local MAX_TRIG_CACHE = 16
+local _TRIG_CACHE = {}
+local _TRIG_ORDER = {}
+local _trig_hits = 0
+local _trig_misses = 0
+
+local function get_cached_circle_trig(n)
+  local key = "c:" .. tostring(n)
+  local entry = _TRIG_CACHE[key]
+  if entry ~= nil then
+    _trig_hits = _trig_hits + 1
+    return entry.cos, entry.sin
+  end
+  _trig_misses = _trig_misses + 1
+  local cos_t = {}
+  local sin_t = {}
+  for i = 0, n - 1 do
+    local a = (i / n) * TWO_PI
+    cos_t[i + 1] = math.cos(a)
+    sin_t[i + 1] = math.sin(a)
+  end
+  if #_TRIG_ORDER >= MAX_TRIG_CACHE then
+    local oldest = table.remove(_TRIG_ORDER, 1)
+    if oldest ~= nil then
+      _TRIG_CACHE[oldest] = nil
+    end
+  end
+  _TRIG_CACHE[key] = { cos = cos_t, sin = sin_t }
+  _TRIG_ORDER[#_TRIG_ORDER + 1] = key
+  return cos_t, sin_t
+end
+
+local function get_cached_arc_trig(n, span)
+  local key = "a:" .. tostring(n) .. ":" .. tostring(span)
+  local entry = _TRIG_CACHE[key]
+  if entry ~= nil then
+    _trig_hits = _trig_hits + 1
+    return entry.cos, entry.sin
+  end
+  _trig_misses = _trig_misses + 1
+  local half = span * 0.5
+  local cos_t = {}
+  local sin_t = {}
+  for i = 0, n do
+    local a = -half + (i / n) * span
+    cos_t[i + 1] = math.cos(a)
+    sin_t[i + 1] = math.sin(a)
+  end
+  if #_TRIG_ORDER >= MAX_TRIG_CACHE then
+    local oldest = table.remove(_TRIG_ORDER, 1)
+    if oldest ~= nil then
+      _TRIG_CACHE[oldest] = nil
+    end
+  end
+  _TRIG_CACHE[key] = { cos = cos_t, sin = sin_t }
+  _TRIG_ORDER[#_TRIG_ORDER + 1] = key
+  return cos_t, sin_t
+end
+
+--- Return trig cache utilization counters (fresh copy).
+function M.trig_cache_stats()
+  return {
+    entries = #_TRIG_ORDER,
+    max_entries = MAX_TRIG_CACHE,
+    hits = _trig_hits,
+    misses = _trig_misses,
+  }
+end
+
 local ok_vec2, vec2 = pcall(require, "common/geometry/vector_2")
 local ok_vec3, vec3 = pcall(require, "common/geometry/vector_3")
 
@@ -292,17 +361,17 @@ function M.circle_points(center, r, segs)
     return {}
   end
   local n = clamp_int(segs, 8, 128, 36)
+  local cos_t, sin_t = get_cached_circle_trig(n)
   local pts = {}
-  for i = 0, n - 1 do
-    local a = (i / n) * TWO_PI
-    local x = cx + math.cos(a) * r
-    local y = cy + math.sin(a) * r
+  for i = 1, n do
+    local x = cx + cos_t[i] * r
+    local y = cy + sin_t[i] * r
     if not (M.is_finite(x) and M.is_finite(y)) then
       return {}
     end
-    pts[#pts + 1] = M.V3(x, y, cz)
+    pts[i] = M.V3(x, y, cz)
   end
-  pts[#pts + 1] = pts[1]
+  pts[n + 1] = pts[1]
   return pts
 end
 
@@ -337,19 +406,52 @@ function M.arc_points(center, yaw, arc_rad, r, segs)
     return {}
   end
   local span = clamp_num(arc_rad, 0, TWO_PI, 0)
-  local half = span * 0.5
   local n = clamp_int(segs, 4, 128, 18)
+  local cos_t, sin_t = get_cached_arc_trig(n, span)
+  local cyaw = math.cos(yaw)
+  local syaw = math.sin(yaw)
   local pts = {}
-  for i = 0, n do
-    local a = yaw - half + (i / n) * span
-    local x = cx + math.cos(a) * r
-    local y = cy + math.sin(a) * r
+  for i = 1, n + 1 do
+    local lc = cos_t[i]
+    local ls = sin_t[i]
+    local x = cx + (cyaw * lc - syaw * ls) * r
+    local y = cy + (syaw * lc + cyaw * ls) * r
     if not (M.is_finite(x) and M.is_finite(y)) then
       return {}
     end
-    pts[#pts + 1] = M.V3(x, y, cz)
+    pts[i] = M.V3(x, y, cz)
   end
   return pts
+end
+
+--- Compute arrowhead wing points `{ left_wing, tip, right_wing }` pointing
+--- from `from_pos` to `to_pos` on the XY plane. Returns `{}` on invalid,
+--- non-finite, or zero-length segments.
+function M.arrow_head_points(from_pos, to_pos, head_len, spread_rad)
+  local ok_f, fx, fy = try_xyz(from_pos)
+  local ok_t, tx, ty, tz = try_xyz(to_pos)
+  if not (ok_f and ok_t) then
+    return {}
+  end
+  local dx = tx - fx
+  local dy = ty - fy
+  local d2 = dx * dx + dy * dy
+  if not M.is_finite(d2) or d2 <= 1e-12 then
+    return {}
+  end
+  local len = clamp_num(head_len, 0.05, 100, 1.5)
+  local spread = clamp_num(spread_rad, 0.05, math.pi * 0.49, math.pi / 6)
+  local back_angle = atan2(dy, dx) + math.pi
+  local la = back_angle + spread
+  local ra = back_angle - spread
+  local lx = tx + math.cos(la) * len
+  local ly = ty + math.sin(la) * len
+  local rx = tx + math.cos(ra) * len
+  local ry = ty + math.sin(ra) * len
+  if not (M.is_finite(lx) and M.is_finite(ly) and M.is_finite(rx) and M.is_finite(ry)) then
+    return {}
+  end
+  return { M.V3(lx, ly, tz), M.V3(tx, ty, tz), M.V3(rx, ry, tz) }
 end
 
 --- Cone fan points `{ tip, arc_0, arc_1, ..., arc_n }`.

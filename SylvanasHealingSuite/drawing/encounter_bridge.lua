@@ -26,6 +26,18 @@ local DEFAULT_ROLE_BY_SEVERITY = {
   critical = "danger",
 }
 
+local function compare_events(a, b)
+  if a.remaining_sec ~= b.remaining_sec then
+    return a.remaining_sec < b.remaining_sec
+  end
+  local sa = SEVERITY_RANK[a.severity] or 0
+  local sb = SEVERITY_RANK[b.severity] or 0
+  if sa ~= sb then
+    return sa > sb
+  end
+  return tostring(a.label) < tostring(b.label)
+end
+
 local function has_finite_pos(p)
   if type(p) ~= "table" and type(p) ~= "userdata" and type(p) ~= "cdata" then
     return false
@@ -370,6 +382,12 @@ function M.translate(timers, library, cfg, now, opts)
               experimental = is_exp,
               data_source = mech.data_source,
               version_compat = mech.version_compat,
+              confirmation = timer.confirmation or (timer.corroborated and "confirmed" or "inferred"),
+              corroborated_by = timer.corroborated_by,
+              scope = timer.scope or vis.scope or mech.scope,
+              exboss_source = timer.exboss_source,
+              damage_pattern = timer.damage_pattern or vis.damage_pattern or mech.damage_pattern,
+              stack_spread_mode = timer.stack_spread_mode or vis.stack_spread_mode or ((vis.role == "stack" or vis.role == "spread") and vis.role or nil),
             }
             emitted_for_timer = true
           end
@@ -400,6 +418,12 @@ function M.translate(timers, library, cfg, now, opts)
             experimental = is_exp,
             data_source = mech.data_source,
             version_compat = mech.version_compat,
+            confirmation = timer.confirmation or (timer.corroborated and "confirmed" or "inferred"),
+            corroborated_by = timer.corroborated_by,
+            scope = timer.scope or mech.scope,
+            exboss_source = timer.exboss_source,
+            damage_pattern = timer.damage_pattern or mech.damage_pattern,
+            stack_spread_mode = timer.stack_spread_mode,
           }
         end
       elseif not was_filtered then
@@ -434,13 +458,19 @@ function M.translate(timers, library, cfg, now, opts)
             description = "Addon timer alert (no verified world coordinates).",
             remaining_sec = rem_clamped,
             duration = total_dur,
-            severity = "medium",
+            severity = timer.severity or "medium",
             role = timer.role or "info",
             confidence = conf,
             low_confidence = conf < 0.5,
             experimental = is_exp,
             data_source = "addon_timer_raw",
             version_compat = "live",
+            confirmation = timer.confirmation or (timer.corroborated and "confirmed" or "uncertain"),
+            corroborated_by = timer.corroborated_by,
+            scope = timer.scope,
+            exboss_source = timer.exboss_source,
+            damage_pattern = timer.damage_pattern,
+            stack_spread_mode = timer.stack_spread_mode,
           }
         end
       end
@@ -448,17 +478,7 @@ function M.translate(timers, library, cfg, now, opts)
   end
 
   -- Deterministic priority order: soonest first, highest severity first, alphabetical tie-break.
-  table.sort(events, function(a, b)
-    if a.remaining_sec ~= b.remaining_sec then
-      return a.remaining_sec < b.remaining_sec
-    end
-    local sa = SEVERITY_RANK[a.severity] or 0
-    local sb = SEVERITY_RANK[b.severity] or 0
-    if sa ~= sb then
-      return sa > sb
-    end
-    return tostring(a.label) < tostring(b.label)
-  end)
+  table.sort(events, compare_events)
 
   return events
 end

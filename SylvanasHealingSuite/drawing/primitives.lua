@@ -289,6 +289,12 @@ local function line_segment_list(g, pts, col, opts, closed)
   return any
 end
 
+local function resolve_thickness(opts, default_t)
+  local base = clamp_num(opts and opts.thickness, 0.5, 24, default_t)
+  local scale = clamp_num(opts and opts.thickness_scale, 0.25, 4.0, 1.0)
+  return clamp_num(base * scale, 0.5, 24, default_t)
+end
+
 -- =========================================================================
 -- 2D Primitive Helpers
 -- =========================================================================
@@ -308,7 +314,7 @@ function M.line_2d(g, a2d, b2d, col, opts)
   local ok_a, ax, ay = has_valid_2d(a2d)
   local ok_b, bx, by = has_valid_2d(b2d)
   if not (ok_a and ok_b) then return false end
-  local thickness = clamp_num(opts.thickness, 0.5, 24, 2.0)
+  local thickness = resolve_thickness(opts, 2.0)
   local c = M.to_color(col, opts.alpha_mult)
   local ok = invoke(g, "line_2d", opts, Geom.V2(ax, ay), Geom.V2(bx, by), c, thickness)
   return ok
@@ -320,7 +326,7 @@ function M.rect_2d(g, pos2d, w, h, col, opts)
   if not ok_p or not (Geom.is_finite(w) and Geom.is_finite(h)) or w <= 0 or h <= 0 then
     return false
   end
-  local thickness = clamp_num(opts.thickness, 0.5, 24, 1.0)
+  local thickness = resolve_thickness(opts, 1.0)
   local rounding = clamp_num(opts.rounding, 0, 64, 0)
   local c = M.to_color(col, opts.alpha_mult)
   local ok = invoke(g, "rect_2d", opts, Geom.V2(x, y), w, h, c, thickness, rounding)
@@ -345,7 +351,7 @@ function M.circle_2d(g, pos2d, radius, col, opts)
   if not ok_p or not Geom.is_finite(radius) or radius <= 0 then
     return false
   end
-  local thickness = clamp_num(opts.thickness, 0.5, 24, 1.5)
+  local thickness = resolve_thickness(opts, 1.5)
   local c = M.to_color(col, opts.alpha_mult)
   local ok = invoke(g, "circle_2d", opts, Geom.V2(x, y), radius, c, thickness)
   return ok
@@ -389,7 +395,7 @@ function M.line(g, a, b, col, opts)
   end
   local va = Geom.V3(ax, ay, az)
   local vb = Geom.V3(bx, by, bz)
-  local thickness = clamp_num(opts.thickness, 0.5, 24, 2.0)
+  local thickness = resolve_thickness(opts, 2.0)
   local c = M.to_color(col, opts.alpha_mult)
   local ok, existed = invoke(g, "line_3d", opts, va, vb, c, thickness)
   if ok or existed then
@@ -410,7 +416,7 @@ function M.rect_3d(g, pos, w, h, col, opts)
   if not ok_p or not (Geom.is_finite(w) and Geom.is_finite(h)) or w <= 0 or h <= 0 then
     return false
   end
-  local thickness = clamp_num(opts.thickness, 0.5, 24, 2.0)
+  local thickness = resolve_thickness(opts, 2.0)
   local c = M.to_color(col, opts.alpha_mult)
   local ok = invoke(g, "rect_3d", opts, Geom.V3(x, y, z), w, h, c, thickness)
   return ok
@@ -424,7 +430,7 @@ function M.circle(g, center, radius, col, opts)
     return false
   end
   local vc = Geom.V3(cx, cy, cz)
-  local thickness = clamp_num(opts.thickness, 0.5, 24, 2.0)
+  local thickness = resolve_thickness(opts, 2.0)
   local fade = clamp_num(opts.fade, 0, 1, 0)
   local any_ok = false
 
@@ -473,6 +479,7 @@ function M.ring(g, center, inner_r, outer_r, col, opts)
     budget = opts.budget,
     on_error = opts.on_error,
     thickness = opts.thickness,
+    thickness_scale = opts.thickness_scale,
     fade = opts.fade,
     segments = opts.segments,
     alpha_mult = opts.alpha_mult,
@@ -499,7 +506,7 @@ function M.arc(g, center, yaw, arc_rad, radius, col, opts)
   local vc = Geom.V3(cx, cy, cz)
   if opts.use_percentage then
     local pct = clamp_num(arc_rad / TWO_PI, 0, 1, 1.0)
-    local thickness = clamp_num(opts.thickness, 0.5, 24, 2.0)
+    local thickness = resolve_thickness(opts, 2.0)
     local c = M.to_color(col, opts.alpha_mult)
     local ok, existed = invoke(g, "circle_3d_percentage", opts, vc, radius, c, pct, thickness)
     if ok or existed then
@@ -612,7 +619,7 @@ function M.countdown_timer(g, label, remaining_sec, pos, col, opts)
   if not ok_p then return false end
   local vp = Geom.V3(x, y, z)
   local radius = clamp_num(opts.radius, 0.5, 60, 2.0)
-  local thickness = clamp_num(opts.thickness, 0.5, 24, 2.5)
+  local thickness = resolve_thickness(opts, 2.5)
   local c = M.to_color(col, opts.alpha_mult)
   local ok_ring, existed = invoke(g, "circle_3d_percentage", opts, vp, radius, c, pct, thickness)
   local ok_txt = M.text(g, text_str, Geom.V3(x, y, z + clamp_num(opts.height, 0, 20, 2.0)), col, opts)
@@ -701,12 +708,91 @@ function M.range_indicator(g, origin, radius, col, opts)
     budget = opts.budget,
     on_error = opts.on_error,
     thickness = clamp_num(opts.thickness, 0.5, 16, 1.5),
+    thickness_scale = opts.thickness_scale,
     fade = opts.fade,
     segments = opts.segments,
     alpha_mult = clamp_num(opts.alpha_mult, 0, 1, 0.55),
     filled = false,
   }
   return M.circle(g, vo, radius, col, r_opts)
+end
+
+--- 3D directional line with arrowhead wings pointing from `from_pos` to `to_pos`.
+function M.directional_line(g, from_pos, to_pos, col, opts)
+  opts = opts or {}
+  local ok_shaft = M.line(g, from_pos, to_pos, col, opts)
+  local arrow = Geom.arrow_head_points(from_pos, to_pos, opts.head_len or 1.5, opts.spread_rad)
+  local ok_w1, ok_w2 = false, false
+  if #arrow == 3 then
+    ok_w1 = M.line(g, arrow[1], arrow[2], col, opts)
+    ok_w2 = M.line(g, arrow[2], arrow[3], col, opts)
+  end
+  return ok_shaft or ok_w1 or ok_w2
+end
+
+--- Stack or spread indicator with strict anti-fabrication screen-space downgrade.
+--- Returns `(ok, space_used)` where `space_used` is `"world"` or `"screen"`.
+function M.stack_spread_indicator(g, pos_or_nil, mode, radius, label, col, opts)
+  opts = opts or {}
+  local kind = (mode == "spread") and "spread" or "stack"
+  local tag = (kind == "spread") and "[SPREAD]" or "[STACK]"
+  local text_str = (label ~= nil and tostring(label) ~= "") and (tag .. " " .. tostring(label)) or tag
+
+  local ok_p, px, py, pz = has_valid_3d(pos_or_nil)
+  if opts.space ~= "screen" and opts.position_known ~= false and ok_p and Geom.is_finite(radius) and radius > 0 then
+    local vp = Geom.V3(px, py, pz)
+    local ok_g
+    if kind == "stack" then
+      ok_g = M.ring(g, vp, math.max(0.25, radius * 0.45), radius, col, opts)
+    else
+      ok_g = M.circle(g, vp, radius, col, opts)
+    end
+    local ok_t = M.text(g, text_str, Geom.V3(px, py, pz + clamp_num(opts.height, 0, 20, 2.2)), opts.text_color or col, opts)
+    return (ok_g or ok_t), "world"
+  end
+
+  local sp = opts.screen_pos
+  if not has_valid_2d(sp) then
+    if opts.space == "screen" and has_valid_2d(pos_or_nil) then
+      sp = pos_or_nil
+    else
+      sp = Geom.V2(clamp_num(opts.x, 0, 7680, 840), clamp_num(opts.y, 0, 4320, 175))
+    end
+  end
+  local ok_s = M.screen_marker(g, sp, text_str, col, opts)
+  return ok_s, "screen"
+end
+
+--- 2D horizontal progress bar with background fill, optional border, clamped fill, and label.
+function M.progress_bar_2d(g, pos2d, w, h, frac, fg_col, bg_col, label, opts)
+  opts = opts or {}
+  local ok_p, sx, sy = has_valid_2d(pos2d)
+  if not ok_p or not (Geom.is_finite(w) and Geom.is_finite(h)) or w <= 0 or h <= 0 then
+    return false
+  end
+  local p = clamp_num(frac, 0, 1, 0)
+  local bg = bg_col or { r = 20, g = 24, b = 32, a = 195 }
+  local ok_bg = M.rect_2d_filled(g, Geom.V2(sx, sy), w, h, bg, opts)
+  local ok_fg = false
+  if p > 0 then
+    ok_fg = M.rect_2d_filled(g, Geom.V2(sx, sy), math.max(1, w * p), h, fg_col, opts)
+  end
+  local ok_bd = false
+  if opts.border ~= false then
+    ok_bd = M.rect_2d(g, Geom.V2(sx, sy), w, h, opts.border_color or fg_col, opts)
+  end
+  local ok_tx = false
+  if label ~= nil and tostring(label) ~= "" then
+    local sz = clamp_num(opts.size, 6, 48, 12)
+    local ty = opts.label_inside and (sy + math.max(0, (h - sz) * 0.5)) or (sy - sz - 2)
+    ok_tx = M.text_2d(g, tostring(label), Geom.V2(sx + 4, ty), opts.text_color or fg_col, {
+      stats = opts.stats,
+      budget = opts.budget,
+      on_error = opts.on_error,
+      size = sz,
+    })
+  end
+  return ok_bg or ok_fg or ok_bd or ok_tx
 end
 
 return M

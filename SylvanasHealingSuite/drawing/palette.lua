@@ -36,6 +36,10 @@ M.ROLES = {
   "text",
   "experimental",
   "low_confidence",
+  "protection",
+  "cooldown",
+  "mana",
+  "health",
 }
 
 local PRESETS = {
@@ -61,6 +65,10 @@ local PRESETS = {
     text           = { r = 245, g = 248, b = 255, a = 255 },
     experimental   = { r = 205, g = 125, b = 255, a = 235 },
     low_confidence = { r = 185, g = 190, b = 200, a = 215 },
+    protection     = { r = 120, g = 245, b = 235, a = 240 },
+    cooldown       = { r = 155, g = 135, b = 255, a = 235 },
+    mana           = { r =  70, g = 150, b = 255, a = 235 },
+    health         = { r =  85, g = 220, b = 135, a = 235 },
   },
 
   -- Deuteranopia (green-cone deficiency): orange/vermilion vs sky-blue/royal-blue.
@@ -86,6 +94,10 @@ local PRESETS = {
     text           = { r = 250, g = 250, b = 250, a = 255 },
     experimental   = { r = 204, g = 121, b = 167, a = 240 },
     low_confidence = { r = 175, g = 182, b = 195, a = 215 },
+    protection     = { r = 165, g = 225, b = 255, a = 245 },
+    cooldown       = { r = 204, g = 121, b = 167, a = 235 },
+    mana           = { r =   0, g = 114, b = 178, a = 235 },
+    health         = { r =  86, g = 180, b = 233, a = 235 },
   },
 
   -- Protanopia (red-cone deficiency): bright amber/gold vs deep navy/sky blue.
@@ -111,6 +123,10 @@ local PRESETS = {
     text           = { r = 252, g = 252, b = 245, a = 255 },
     experimental   = { r = 195, g = 145, b = 230, a = 240 },
     low_confidence = { r = 175, g = 180, b = 195, a = 215 },
+    protection     = { r = 190, g = 240, b = 255, a = 245 },
+    cooldown       = { r = 195, g = 145, b = 230, a = 235 },
+    mana           = { r =  30, g = 125, b = 215, a = 235 },
+    health         = { r = 115, g = 205, b = 245, a = 235 },
   },
 
   -- Tritanopia (blue-yellow deficiency): crimson/coral vs teal/aqua.
@@ -136,6 +152,10 @@ local PRESETS = {
     text           = { r = 252, g = 248, b = 248, a = 255 },
     experimental   = { r = 255, g = 175, b = 195, a = 240 },
     low_confidence = { r = 185, g = 180, b = 182, a = 215 },
+    protection     = { r = 150, g = 245, b = 235, a = 245 },
+    cooldown       = { r = 255, g = 155, b = 175, a = 235 },
+    mana           = { r =   0, g = 165, b = 180, a = 235 },
+    health         = { r =  60, g = 220, b = 205, a = 235 },
   },
 
   -- High contrast: pure saturation primaries, maximum alpha legibility.
@@ -161,6 +181,10 @@ local PRESETS = {
     text           = { r = 255, g = 255, b = 255, a = 255 },
     experimental   = { r = 255, g =   0, b = 255, a = 255 },
     low_confidence = { r = 210, g = 210, b = 210, a = 255 },
+    protection     = { r =   0, g = 255, b = 255, a = 255 },
+    cooldown       = { r = 255, g =   0, b = 255, a = 255 },
+    mana           = { r =   0, g = 160, b = 255, a = 255 },
+    health         = { r =   0, g = 255, b =   0, a = 255 },
   },
 }
 
@@ -275,18 +299,110 @@ local function make_resolver(name, base_table, opacity)
   return resolver
 end
 
-function M.resolve(preset_name, global_opacity)
+local OVERRIDE_CACHE = {
+  name = nil,
+  opacity = nil,
+  resolver = nil,
+  snapshot = {},
+}
+
+local function normalize_override_entry(val)
+  if type(val) ~= "table" then
+    return nil
+  end
+  local r = val.r; if r == nil then r = val[1] end
+  local g = val.g; if g == nil then g = val[2] end
+  local b = val.b; if b == nil then b = val[3] end
+  local a = val.a; if a == nil then a = val[4] end
+  if not (is_finite(r) and is_finite(g) and is_finite(b)) then
+    return nil
+  end
+  return {
+    r = clamp_byte(r),
+    g = clamp_byte(g),
+    b = clamp_byte(b),
+    a = is_finite(a) and clamp_byte(a) or 235,
+  }
+end
+
+local function overrides_equal(snap, overrides)
+  local seen = 0
+  for k, v in pairs(overrides) do
+    if type(k) == "string" and type(v) == "table" then
+      local s = snap[k]
+      local r = v.r; if r == nil then r = v[1] end
+      local g = v.g; if g == nil then g = v[2] end
+      local b = v.b; if b == nil then b = v[3] end
+      local a = v.a; if a == nil then a = v[4] end
+      if s == nil or not (is_finite(r) and is_finite(g) and is_finite(b)) then
+        return false
+      end
+      local ca = is_finite(a) and clamp_byte(a) or 235
+      if s.r ~= clamp_byte(r) or s.g ~= clamp_byte(g) or s.b ~= clamp_byte(b) or s.a ~= ca then
+        return false
+      end
+      seen = seen + 1
+    end
+  end
+  local snap_count = 0
+  for _ in pairs(snap) do snap_count = snap_count + 1 end
+  return seen == snap_count
+end
+
+function M.resolve(preset_name, global_opacity, color_overrides)
   local name = "default"
   if type(preset_name) == "string" and PRESETS[preset_name] ~= nil then
     name = preset_name
   end
   local opacity = clamp(global_opacity, 0, 1, 1.0)
-  local cached = RESOLVER_CACHE[name]
-  if cached ~= nil and cached.opacity == opacity then
-    return cached
+  local has_overrides = type(color_overrides) == "table" and next(color_overrides) ~= nil
+  if not has_overrides then
+    local cached = RESOLVER_CACHE[name]
+    if cached ~= nil and cached.opacity == opacity then
+      return cached
+    end
+    local resolver = make_resolver(name, PRESETS[name], opacity)
+    RESOLVER_CACHE[name] = resolver
+    return resolver
   end
-  local resolver = make_resolver(name, PRESETS[name], opacity)
-  RESOLVER_CACHE[name] = resolver
+  if OVERRIDE_CACHE.resolver ~= nil
+      and OVERRIDE_CACHE.name == name
+      and OVERRIDE_CACHE.opacity == opacity
+      and overrides_equal(OVERRIDE_CACHE.snapshot, color_overrides) then
+    return OVERRIDE_CACHE.resolver
+  end
+  local base = PRESETS[name]
+  local merged = {}
+  for i = 1, #M.ROLES do
+    local role = M.ROLES[i]
+    merged[role] = base[role]
+  end
+  local snap = {}
+  local any_applied = false
+  for k, v in pairs(color_overrides) do
+    if type(k) == "string" then
+      local norm = normalize_override_entry(v)
+      if norm ~= nil then
+        merged[k] = norm
+        snap[k] = norm
+        any_applied = true
+      end
+    end
+  end
+  if not any_applied then
+    local cached = RESOLVER_CACHE[name]
+    if cached ~= nil and cached.opacity == opacity then
+      return cached
+    end
+    local resolver = make_resolver(name, base, opacity)
+    RESOLVER_CACHE[name] = resolver
+    return resolver
+  end
+  local resolver = make_resolver(name, merged, opacity)
+  OVERRIDE_CACHE.name = name
+  OVERRIDE_CACHE.opacity = opacity
+  OVERRIDE_CACHE.snapshot = snap
+  OVERRIDE_CACHE.resolver = resolver
   return resolver
 end
 
