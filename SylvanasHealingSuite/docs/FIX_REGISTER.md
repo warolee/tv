@@ -64,3 +64,13 @@ All fixes include reproducible verification in `tests/` and were verified on bot
 
 - **`PERF-01` (Linux ASLR `mcode` / Lua 5.4 `5p/20p` p95):** Code-level aborts and blacklists are eliminated (`0`/`0`), and `40p` Lua 5.4 passes (`1.513 ms` p95) while `40p` LuaJIT median beats the `1.0 ms` stretch (`0.503–0.671 ms`). Remaining LuaJIT `p95` tail on Linux `6.18.65 x86_64` is due to 32 KB ASLR `mmap` arena flushes (`mcode_fail=65`); see `docs/PERFORMANCE_COMPARISON.md` and validate on live Windows client.
 - **`CFG-RANGE-01` (Low — Improvement Opportunity, Stage E discovery):** `Config.validate_and_merge` rejects `NaN`/`±inf` and invalid enums, but does not clamp finite out-of-range `drawing.opacity` (e.g. `99.0` passes merge validation; runtime `Palette.resolve`/`Primitives.to_color` clamps `[0, 1]`).
+
+## 4. `v0.2.1` & `v0.3.0` Fixes
+
+| ID | Severity | Commit | File(s) | Fix Applied | Verification |
+| --- | --- | --- | --- | --- | --- |
+| `V021-SBX-01` | High | `47c2cad` | `core/runtime_manager.lua`, `ui/{hud,astro_ui,control_panel,panels}.lua` | Guarded `os.clock()` (`type(os) == "table" and type(os.clock) == "function"`) and `package.loaded` in `safe_require` to fix live Project Sylvanas sandbox crash | `test_core_api.lua`, `test_v030_execution.lua` (`exec 40`) |
+| `V021-DRW-01` | High | `78b5e99` | `main.lua` | Passed `force = true` (`runtime.tick_draw, runtime, true`) inside `core.register_on_render_callback` so immediate-mode primitives render every frame without sub-33ms flicker | `test_ui_telemetry_replay.lua` |
+| `V030-VIS-01` | Medium | `1f8502f` | `drawing/draw_engine.lua`, `drawing/palette.lua` | Nested `showMeleeRange` inside `showRangeIndicators` (`drawing 53`); restored `high_contrast.soak` to cyan `RGB(0,255,255)`; fixed `render_forecasts` fields (`mana_pct`/`projected_mana_pct`/`mean_hp_pct`/`projected_group_hp_pct`); removed unused `proxy_mt`; tightened display-list cache invalidation (`pal`, `real_g`, `px/py/pz`, `ev_in_n`, `tm_in_n`) | `test_drawing.lua` (`drawing 53`), `test_v030_visualization.lua` (`vis 09`, `vis 21`, `vis 23–24`) |
+| `V030-EXE-01` | Medium | `2960b8d` | `telemetry/{telemetry,replay}.lua`, `ui/{hud,panels}.lua` | Aligned execution result & diagnostic field mapping (`at`/`executed`/`rejected`/`REJECT_PAUSED`/`REJECT_MANUAL_OVERRIDE`) across telemetry, replay, HUD badges, and Panel 1 | `test_v030_execution.lua` (`exec 34–35`), `test_v030_visualization.lua` (`vis 32`) |
+| `V030-TST-01` | Low | `29111de` | `tests/test_v030_execution.lua` | Reset simulated backend state before seeding `MW_SOOTHING` channel in `exec 29` so prior `r1` cast window did not block setup; asserted `seed_res.executed == true` | `362/362 PASS` (Lua 5.4.6 & LuaJIT 2.1) |

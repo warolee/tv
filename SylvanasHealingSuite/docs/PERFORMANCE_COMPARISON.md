@@ -106,3 +106,52 @@
 | Stable post-warmup memory | **PASS** | **PASS** | Confirmed flat after freeing `samples_us` |
 | Zero unhandled exceptions | **PASS** | **PASS** | `0` across `200,000` combined stress ticks |
 | Live-client frame time | **PENDING** | **PENDING** | Must validate inside Windows WoW client |
+
+---
+
+## 6. `v0.2.1-baseline` (`78b5e99`) vs `v0.3.0` (`29111de`)
+
+Captured sequentially on the identical Linux `6.18.65 x86_64` VM (`Lua 5.4.6` & `LuaJIT 2.1.1703358377`, zero `jit.off()` / `jit.opt` overrides). Unmet latency targets are labeled **FAIL**.
+
+### 6.1 Baseline-Parity Workload (`50` warmup / `300` measured)
+
+| Runtime | Size | Stage | `v0.2.1` med (us) | `v0.3.0` med (us) | `v0.2.1` p95 (us) | `v0.3.0` p95 (us) | Δ p95 | Target | `v0.3.0` Status |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Lua 5.4.6 | `5p` | analysis | `551.0` | `556.5` | `816.6` | `1102.2` | `+35.0%` | `<500 us` | **FAIL** |
+| Lua 5.4.6 | `20p` | analysis | `878.5` | `941.5` | `1153.1` | `1887.7` | `+63.7%` | `<1000 us` | **FAIL** |
+| Lua 5.4.6 | `40p` | analysis | `1311.0` | `1337.5` | `1520.9` | `1730.1` | `+13.8%` | `<2000 us` | **PASS** |
+| Lua 5.4.6 | `5p / 20p / 40p` | drawing mean | `533.2 / 907.3 / 1261.6` | `396.4 / 710.4 / 822.3` | `731.0 / 1123.4 / 1475.2` | `967.7 / 1686.1 / 1623.2` | `-21.7%` to `-34.8%` mean | decoupled | — |
+| LuaJIT 2.1 | `5p` | analysis | `935.5` | `954.5` | `3267.5` | `3339.4` | `+2.2%` | `<500 us` | **FAIL** |
+| LuaJIT 2.1 | `20p` | analysis | `516.5` | `579.5` | `3570.9` | `4197.4` | `+17.5%` | `<1000 us` | **FAIL** |
+| LuaJIT 2.1 | `40p` | analysis | `681.5` | `926.5` | `4280.3` | `4893.1` | `+14.3%` | `<2000 us` | **FAIL** (med `<1ms`) |
+| LuaJIT 2.1 | `5p / 20p / 40p` | drawing | `157.0 / 221.5 / 285.5` | `174.0 / 357.5 / 531.5` | `833.1 / 1184.5 / 1445.3` | `1131.3 / 1450.0 / 1604.0` | `+11.0%` to `+35.8%` p95 | decoupled | — |
+
+### 6.2 Steady-State Workload (`500` warmup / `1,000` measured) — `v0.2.0` vs `v0.3.0`
+
+| Runtime | Size | Stage | `v0.2.0` med (us) | `v0.3.0` med (us) | `v0.2.0` p95 (us) | `v0.3.0` p95 (us) | Δ p95 / Δ mean | Target | `v0.3.0` Status |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- | --- |
+| Lua 5.4.6 | `5p` | analysis | `571.0` | `554.0` | `740.0` | `708.1` | `-4.3%` p95 | `<500 us` | **FAIL** |
+| Lua 5.4.6 | `20p` | analysis | `914.5` | `900.0` | `1154.0` | `1090.1` | `-5.5%` p95 | `<1000 us` | **FAIL** |
+| Lua 5.4.6 | `40p` | analysis | `1374.0` | `1347.0` | `1561.2` | `1534.1` | `-1.7%` p95 | `<2000 us` | **PASS** |
+| Lua 5.4.6 | `5p` | drawing mean | `426.6` | **`275.0`** | `602.0` | `622.2` | **`-35.5%` mean** | decoupled | — |
+| Lua 5.4.6 | `20p` | drawing mean | `845.8` | **`531.7`** | `1078.1` | `1121.0` | **`-37.1%` mean** | decoupled | — |
+| Lua 5.4.6 | `40p` | drawing mean | `1256.9` | **`775.0`** | `1492.0` | `1591.0` | **`-38.3%` mean** | decoupled | — |
+| LuaJIT 2.1 | `5p` | analysis | `1009.5` | `924.5` | `3433.6` | `3381.2` | `-1.5%` p95 | `<500 us` | **FAIL** |
+| LuaJIT 2.1 | `20p` | analysis | `776.5` | `702.0` | `4690.6` | `3885.6` | `-17.2%` p95 | `<1000 us` | **FAIL** |
+| LuaJIT 2.1 | `40p` | analysis | `601.5` | `807.0` | `3675.2` | `4498.7` | `+22.4%` p95 | `<2000 us` | **FAIL** (med `<1ms`) |
+| LuaJIT 2.1 | `5p / 20p / 40p` | drawing | `92.0 / 173.0 / 240.0` | `151.0 / 371.0 / 538.5` | `506.0 / 908.2 / 1204.3` | `543.7 / 919.1 / 1174.6` | `+7.5% / +1.2% / -2.5%` p95 | decoupled | — |
+
+### 6.3 LuaJIT `-jv` Diagnostics (`v0.2.0` vs `v0.3.0`, `50w/300m`)
+
+| Metric | `v0.2.0` (`2037a29`) | `v0.3.0` (`29111de`) | Interpretation |
+| --- | ---: | ---: | --- |
+| Compiled traces (`[TRACE `) | `47,333` | `57,584` | More subsystems (`execution/`, `encounter_intelligence`, `presets`, DL) |
+| Trace aborts (`ABORT`) | **`0`** | **`0`** | Clean — zero new trace aborts |
+| Blacklisted functions | **`0`** | **`0`** | Clean — zero blacklisted hot paths |
+| `mcode` arena flushes (`mcode_fail`) | `65` | `80` | `+15` Linux `6.18.65` ASLR 32 KB `mmap` flushes across larger combined suite |
+
+### 6.4 Key Takeaways
+
+- **Display-list & trig caching win:** Steady-state Lua 5.4 drawing mean dropped **`-35.5%` to `-38.3%`** (`426.6 -> 275.0`, `845.8 -> 531.7`, `1256.9 -> 775.0 us`), keeping `tick_draw(runtime, true)` immediate-mode rendering flicker-free at lower average frame cost.
+- **Analysis parity & ASLR tail:** Steady-state Lua 5.4 analysis actually improved `-1.7%` to `-5.5%` (`40p` **PASS** at `1.534 ms` p95, `max 1.840 ms`). Cold-warmup (`50w/300m`) and LuaJIT `40p` (`+22.4%` p95) reflect the modest cost of `execution/` + `encounter_intelligence` plus `mcode_fail` growing `65 -> 80` inside the single-process Linux ASLR benchmark.
+- **100k endurance stability:** `stress_phase2` (`100k` 40p) stayed exception-free (`spikes>5ms=30` on Lua 5.4, down from `42`; `2532` on LuaJIT, up from `1324`), and `stress_v030` (`100k` 40p incl. Execution + EI + DL) held steady memory at **`+0.0 KB`** (Lua 5.4) and **`+1.7 KB`** (LuaJIT).

@@ -2,6 +2,41 @@
 
 All notable changes are documented in [Keep a Changelog](https://keepachangelog.com/) format.
 
+## [0.3.0] — 2026-12-26 (Healing Execution & Encounter Intelligence)
+
+Major architectural release adding the opt-in Healing Execution Engine, unified Encounter Intelligence layer, and Adaptive Visualization Engine (`135` total API catalog entries, **`verified_live = 0`**; `362/362 PASS` offline; live-client validation pending).
+
+### Added
+- **Healing Execution Engine (`b1ec656`, `header.lua` `0.3.0`):**
+  - `execution/execution_api.lua`: `22`-entry execution API catalog (`9` documented, `7` pending_live_validation, `4` optional, `2` unavailable [`core.input.cast_self_spell`, `WoW.Protected.CastSpellByID`], `verified_live = 0`), Midnight `12.0` `is_secret()` taint guard, `probe()`, and `pcall`-isolated transport wrappers. Combined with `113` read-only entries in `core/api_capabilities.lua` (`111` in `v0.1.0`/`v0.2.0` -> `113` in `v0.2.1` -> **`135`** total in `v0.3.0`).
+  - `execution/execution_backend.lua`: `manual` (default safe advisory), `simulated` (deterministic offline backend), and `live` (`spell_queue` -> `izi_sdk` -> `core.input` fallback ladder; auto-falls back to `manual` if unavailable).
+  - `execution/execution_engine.lua`: 12 ordered safety gates, software pause/resume, `pauseKeyVk`, `on_legit_spell_cast` manual override, channel protection & emergency cancel, bounded diagnostics (`history = 256`, `failures = 64`, `dedupe = 64`). Fresh configs default to `execution.enabled = false`, `execution.mode = "manual"`; legacy `manualControlOnly = true` validation retained.
+- **Advanced Encounter Intelligence (`f3a347c`):**
+  - `engine/encounter_intelligence.lua` (Layer 4b): unifies ExBoss (`fixed`, `fixed_ai`, `trash`, `blizzard`), ExwindTools, DBM, BigWigs/LittleWigs, and live casts with reliability weighting, `1.5s` cross-source deduplication & corroboration, confirmation status (`confirmed`/`inferred`/`uncertain`), reschedule/cancel ring buffers (`<= 64`), M+ boss/trash split, Raid prioritization, `30s` cooldown planner with overlap/gap warnings, and bounded phase/encounter history (`32`/`24`).
+  - Added EN/CN `periodic_damage` keywords in `engine/encounter_state.lua` and Mistweaver `execution_meta` in `specs/monk/mistweaver.lua` (documented in `specs/_template/healer_spec_template.lua`).
+- **Adaptive Visualization Engine (`1f8502f`):**
+  - `drawing/presets.lua`: 7 presets (`minimal`, `mythic_plus`, `raid`, `mistweaver`, `encounter`, `developer`, `custom`).
+  - `drawing/palette.lua`: 4 new semantic roles (`protection`, `cooldown`, `mana`, `health`; 25 total) + non-mutating `colorOverrides` snapshot cache.
+  - `drawing/geometry.lua` & `drawing/primitives.lua`: bounded 16-entry FIFO trig cache, `arrow_head_points`, `thickness_scale`, `directional_line`, `stack_spread_indicator` (world if verified, screen downgrade otherwise), `progress_bar_2d`.
+  - `drawing/draw_engine.lua` & `drawing/encounter_bridge.lua`: 17 overlay elements + Developer overlay, Raid-scalable member prioritization, anti-fabrication downgrade on unpositioned `stack`/`spread`/world shapes, and bounded **512-slot display-list cache** replayed within `1 / updateFrequencyHz` for flicker-free immediate-mode rendering.
+- **UI, Telemetry & Deterministic Replay (`74ce082`, `2960b8d`):**
+  - Bidirectional execution & preset sync in `ui/astro_ui.lua`, `Pause Execution` toggle in `ui/control_panel.lua`, `MANUAL`/`SIM`/`LIVE` + `|PAUSED`/`|OVR` badges in `ui/hud.lua`, Panel 1 execution status in `ui/panels.lua`.
+  - Bounded `executions` (`300`) and encounter history in `telemetry/telemetry.lua` (JSON/HTML exports) plus deterministic `Replay.replay_with_execution()` in `telemetry/replay.lua`.
+- **Tests, Stress & Docs (`29111de` + docs commit):**
+  - Added `tests/test_v030_execution.lua` (`40`), `tests/test_v030_encounter_intel.lua` (`28`), `tests/test_v030_visualization.lua` (`32`), and `tests/stress_v030.lua` (`100k` fuzz + `100k` 40p endurance), raising total to **`362/362 PASS`** on Lua 5.4.6 & LuaJIT 2.1 (`60/60` `SylvanasDPSSuite` untouched).
+  - Added 5 new docs (`EXECUTION_ENGINE_DESIGN.md`, `EXECUTION_API_CAPABILITIES.md`, `ENCOUNTER_INTELLIGENCE.md`, `ADAPTIVE_VISUALIZATION.md`, `DRAWING_PRESETS.md`) and updated `README.md` + 14 release docs.
+
+### Fixed
+- **`V030-VIS-01` (`1f8502f`):** Nested `showMeleeRange` inside `showRangeIndicators` (`drawing 53`); restored `high_contrast.soak` to cyan `RGB(0,255,255)`; fixed `render_forecasts` fields (`mana_pct`/`projected_mana_pct`/`mean_hp_pct`/`projected_group_hp_pct`); removed unused `proxy_mt`; tightened display-list cache invalidation (`pal`, `real_g`, `px/py/pz`, `ev_in_n`, `tm_in_n`).
+- **`V030-EXE-01` (`2960b8d`):** Aligned execution result & diagnostic field mapping (`at`/`executed`/`rejected`/`REJECT_PAUSED`/`REJECT_MANUAL_OVERRIDE`) across telemetry, replay, HUD, and Panel 1.
+- **`V030-TST-01` (`29111de`):** Reset simulated backend before seeding `MW_SOOTHING` in `exec 29`.
+
+### Measured Verification Summary (Offline Linux `6.18.65 x86_64`)
+- **Tests:** `362/362 PASS` (Lua 5.4.6 & LuaJIT 2.1); `60/60 PASS` `SylvanasDPSSuite`.
+- **Stress (`stress_v030`):** `100k` fuzz + `100k` 40p updates (`0` exc, steady `+0.0 KB` Lua 5.4 / `+1.7 KB` LuaJIT).
+- **Stress (`stress_phase2`):** `fuzz=true endurance=true prediction=true` on both runtimes (`0` exc, `0` manual violations, `bounds_ok=true`).
+- **Benchmarks (`500w/1000m`, zero `jit.off()`):** Lua 5.4 `40p` analysis `1.534 ms` p95 (**PASS**), drawing mean `-35.5%` to `-38.3%` vs `v0.2.0`; Lua 5.4 `5p`/`20p` p95 `0.708`/`1.090 ms` (**FAIL**); LuaJIT `-jv` `aborts=0`, `blacklisted=0`, `mcode_fail=80` (`40p` med `0.807 ms`, p95 `4.499 ms` **FAIL** due to Linux ASLR `mcode` flushes).
+
 ## [0.2.1-dev] — 2026-12-26 (ExBoss Integration)
 
 ### Added

@@ -46,3 +46,16 @@
 - **0** unsafe dynamic code execution (`load`/`loadstring`/`dofile`/`os.execute`/`io.popen`).
 - **0** layer boundary leaks or hardcoded Mistweaver spell IDs in generic layers.
 - **0** Lua 5.1/LuaJIT/5.4 incompatibility patterns across all 56 Lua files.
+
+## 4. `v0.3.0` Static & Integration Verification Addendum (`2026-12-26`)
+
+- **Scope Expanded:** `SylvanasHealingSuite` now comprises `68` Lua files (`49` production files including `execution/`, `engine/encounter_intelligence.lua`, and `drawing/presets.lua`; `12` test modules + runners/stress harnesses).
+- **Automated Static Scans (`tests/test_v030_execution.lua`, `tests/test_adversarial_audit.lua`):**
+  - **`0`** Blizzard protected WoW cast calls (`CastSpellByID`, `CastSpellByName`, `RunMacroText`, `UseAction`, `TargetUnit`) across all `49` production files including `execution/`.
+  - **`0`** documented Sylvanas cast transports (`cast_target_spell`, `cast_position_spell`, `queue_spell_target`, `queue_spell_position`, `cast_safe`) outside `execution/`.
+  - **`0`** `jit.off()` or `jit.opt` overrides anywhere in production code.
+  - **`0`** Mistweaver spell IDs hardcoded outside `specs/monk/` and `data/`.
+  - **`0`** unguarded `os.clock()` or `package.loaded` accesses (verified with `os == nil` sandbox tests in `test_core_api.lua` and `test_v030_execution.lua`).
+  - **`0`** circular `require()` dependencies (DFS scan).
+- **API Honesty:** **`verified_live = 0`** across all `135` cataloged entries (`113` read-only + `22` execution). Offline mocks never promote live status.
+- **Unresolved Production Defects:** `0` Critical, `0` High functional defects. Offline performance tail (`[PERF-01]`) remains transparently documented in `docs/PERFORMANCE_REPORT.md` and `docs/PERFORMANCE_COMPARISON.md`.
