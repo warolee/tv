@@ -2,6 +2,16 @@
 
 All notable changes are documented in [Keep a Changelog](https://keepachangelog.com/) format.
 
+## [0.2.1-dev] — 2026-12-26 (ExBoss Integration)
+
+### Added
+- **ExBoss & ExwindTools Optional Bridge (`core/api_adapter.lua`, `core/api_capabilities.lua`, `engine/encounter_state.lua`):**
+  - Cataloged `"ExBoss"` and `"ExwindTools"` as `"optional"` `addon_bridge` entries (`total`: `111 -> 113`, `optional`: `7 -> 9`, `verified_live = 0`).
+  - Added `APIAdapter:get_exboss_timers()` polling `ExBoss.Timeline.Scheduler:GetActiveTimers()` (with `_active` fallback) across all 4 ExBoss timer sources (`"fixed"`, `"fixed_ai"`, `"trash"`, `"blizzard"`), normalizing `castTime` against WoW `GetTime()`, skipping `disabled`/`castFired`/`trashReadyAt` timers, respecting `fixedAIPaused`/`pausedRemaining`, and guarding WoW `12.0` Midnight tainted secret values (`issecretvalue`).
+  - Subscribed to `ExwindTools` events (`EXBOSS_BOSS_TRANSITION`, `EXBOSS_FIXED_AI_EVENT_SCHEDULED`, `EXBOSS_FIXED_AI_EVENT_FINISHED`, `EXBOSS_TIMER_FIVE_SEC_REMAINING`, `EXBOSS_TIMELINE_HINT`, `ENCOUNTER_END`) in `register_addon_bridges()` with clean `UnregisterEvent` teardown in `unregister_addon_bridges()`.
+  - Reconciled polled ExBoss timers in `EncounterState:update()` (preserving DBM/BigWigs/manual timers while dropping vanished ExBoss timers), added ExBoss `encounter_id` fallback, `EXBOSS_BOSS_TRANSITION` phase routing (`on_phase`), and common Chinese + English mechanic keywords in `EncounterState.classify_text()`.
+  - Added ExBoss unit, secret-value safety, and end-to-end scenario tests (`tests/test_core_api.lua`, `tests/test_phase2_scenarios.lua`; `260/260 PASS` on Lua 5.4.6 & LuaJIT 2.1).
+
 ## [0.2.0] — 2026-12-25
 
 Phase 2 Independent Adversarial Audit, Optimization, and Validation Release Candidate (offline verified; live-client validation pending, `verified_live = 0`).

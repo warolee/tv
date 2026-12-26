@@ -188,12 +188,19 @@ function M.run()
     end)
 
     -- 7-8: APICapabilities
-    T.it("api_capabilities: catalog has 111 entries across all 7 valid statuses (verified_live=0)", function()
+    T.it("api_capabilities: catalog has 113 entries across all 7 valid statuses (verified_live=0)", function()
       local counts = APICapabilities.summary_counts()
-      T.assert_eq(counts.total, 111, "expected 111 catalog entries")
+      T.assert_eq(counts.total, 113, "expected 113 catalog entries")
       T.assert_eq(#APICapabilities.STATUSES, 7, "expected 7 canonical Phase 2 statuses")
       T.assert_eq(counts.verified_live, 0, "offline tests must never mark APIs as verified_live")
       T.assert_eq(counts.verified_offline, 5, "expected 5 offline-verified module entries")
+      T.assert_eq(counts.optional, 9, "expected 9 optional capability entries including ExBoss/ExwindTools")
+      local eb_entry = APICapabilities.get("ExBoss")
+      local ew_entry = APICapabilities.get("ExwindTools")
+      T.assert_not_nil(eb_entry)
+      T.assert_not_nil(ew_entry)
+      T.assert_eq(eb_entry.status, "optional")
+      T.assert_eq(ew_entry.status, "optional")
       local sum = 0
       for i = 1, #APICapabilities.STATUSES do
         local st = APICapabilities.STATUSES[i]
@@ -366,6 +373,114 @@ function M.run()
       end)
       rawset(_G, "DBM", prev_dbm)
       rawset(_G, "LibStub", prev_ls)
+      if not ok then error(err, 0) end
+    end)
+
+    T.it("api_adapter: ExBoss Scheduler polling handles fixed/fixed_ai/trash/blizzard, GetTime offset, secrets, and ExwindTools cleanup", function()
+      local prev_exboss = rawget(_G, "ExBoss")
+      local prev_exwind = rawget(_G, "ExwindTools")
+      local prev_gettime = rawget(_G, "GetTime")
+      local prev_secret = rawget(_G, "issecretvalue")
+
+      local wow_t = 54321.5
+      local secret_tag = { __secret = true }
+      local secret_str = setmetatable({}, {
+        __concat = function() error("secret value tainted concat") end,
+        __tostring = function() return "<secret>" end,
+      })
+      local active_timers = {
+        { id = "fx_1", source = "fixed", spellID = 440100, displayName = "Raid Pulse", timerBarName = "Raid Pulse", castTime = wow_t + 8.0, duration = 20.0, encounterID = 3101 },
+        { id = "ai_1", source = "fixed_ai", spellID = 440101, baseDisplayName = "Tank Slam", castTime = wow_t + 4.5, duration = 15.0, fixedAIPaused = false },
+        { id = "ai_paused", source = "fixed_ai", spellID = 440102, timerBarName = "Paused Slam", castTime = wow_t + 1.0, pausedRemaining = 11.2, duration = 15.0, fixedAIPaused = true },
+        { id = "tr_1", source = "trash", spellID = 440103, timerBarName = "Shockwave", castTime = wow_t + 6.0, duration = 18.0 },
+        { id = "tr_ready", source = "trash", spellID = 440104, timerBarName = "Ready CD", castTime = wow_t + 10.0, trashReadyAt = wow_t - 1.0 },
+        { id = "blz_sec", source = "blizzard", timelineEventID = "ev99", spellID = 440105, displayName = secret_str, timerBarName = secret_tag, castTime = wow_t + 5.0, duration = 12.0 },
+        { id = "off_1", source = "fixed", spellID = 440106, timerBarName = "Disabled", castTime = wow_t + 9.0, disabled = true },
+        { id = "fired_1", source = "fixed", spellID = 440107, timerBarName = "Fired", castTime = wow_t + 9.0, castFired = true },
+        { id = "exp_1", source = "fixed", spellID = 440108, timerBarName = "Expired", castTime = wow_t - 0.5 },
+      }
+      local registered_ew = {}
+      local unregistered_ew = {}
+      local fake_exboss = {
+        Timeline = {
+          Scheduler = {
+            GetActiveTimers = function() return active_timers end,
+            GetCurrentEncounterID = function() return 3101 end,
+          },
+        },
+      }
+      local fake_exwind = {
+        RegisterEvent = function(_self, ev, owner, fn)
+          registered_ew[ev] = { owner = owner, fn = fn }
+        end,
+        UnregisterEvent = function(_self, ev, owner)
+          unregistered_ew[ev] = owner
+          registered_ew[ev] = nil
+        end,
+      }
+      rawset(_G, "ExBoss", fake_exboss)
+      rawset(_G, "ExwindTools", fake_exwind)
+      rawset(_G, "GetTime", function() return wow_t end)
+      rawset(_G, "issecretvalue", function(v) return v == secret_str or v == secret_tag end)
+
+      local ok, err = pcall(function()
+        local adapter = with_global_core({
+          time = function() return 100.0 end,
+          spell_book = { get_spell_name = function() return nil end },
+        }, function() return APIAdapter.create_live() end)
+
+        local caps = adapter:capabilities(true)
+        T.assert_true(caps.exboss)
+        T.assert_true(caps.exwindtools)
+
+        local list = adapter:get_exboss_timers()
+        T.assert_not_nil(list)
+        T.assert_eq(#list, 5, "should skip disabled, castFired, trashReadyAt, and expired timers")
+
+        local by_id = {}
+        for i = 1, #list do
+          by_id[list[i].id] = list[i]
+        end
+        T.assert_near(by_id["fx_1"].remaining_sec, 8.0, 1e-6)
+        T.assert_eq(by_id["fx_1"].exboss_source, "fixed")
+        T.assert_near(by_id["ai_paused"].remaining_sec, 11.2, 1e-6)
+        T.assert_true(by_id["ai_paused"].is_paused)
+        T.assert_eq(by_id["tr_1"].exboss_source, "trash")
+        T.assert_true(by_id["blz_sec"].is_secret)
+        T.assert_eq(by_id["blz_sec"].name, "ExBoss#440105")
+
+        local seen_msgs = {}
+        local seen_stops = {}
+        local seen_phases = {}
+        local res = adapter:register_addon_bridges({
+          on_timer_stop = function(src, id) seen_stops[#seen_stops + 1] = { src, id } end,
+          on_message = function(src, sid, msg) seen_msgs[#seen_msgs + 1] = { src, sid, msg } end,
+          on_phase = function(ph, reason) seen_phases[#seen_phases + 1] = { ph, reason } end,
+        })
+        T.assert_true(res.exboss)
+        T.assert_true(res.exwindtools)
+
+        registered_ew["EXBOSS_BOSS_TRANSITION"].fn("EXBOSS_BOSS_TRANSITION", 3101, 2, wow_t)
+        registered_ew["EXBOSS_TIMER_FIVE_SEC_REMAINING"].fn(440100, "Raid Pulse")
+        registered_ew["EXBOSS_FIXED_AI_EVENT_FINISHED"].fn("ai_1")
+        T.assert_eq(#seen_phases, 1)
+        T.assert_eq(seen_phases[1][1], 2)
+        T.assert_eq(seen_phases[1][2], "exboss_transition")
+        T.assert_eq(#seen_msgs, 2)
+        T.assert_eq(seen_msgs[2][3], "Raid Pulse (5s)")
+        T.assert_eq(#seen_stops, 1)
+        T.assert_eq(seen_stops[1][2], "ai_1")
+
+        local unreg = adapter:unregister_addon_bridges()
+        T.assert_true(unreg.exboss)
+        T.assert_not_nil(unregistered_ew["EXBOSS_BOSS_TRANSITION"])
+        T.assert_nil(registered_ew["EXBOSS_BOSS_TRANSITION"])
+      end)
+
+      rawset(_G, "ExBoss", prev_exboss)
+      rawset(_G, "ExwindTools", prev_exwind)
+      rawset(_G, "GetTime", prev_gettime)
+      rawset(_G, "issecretvalue", prev_secret)
       if not ok then error(err, 0) end
     end)
 

@@ -146,6 +146,71 @@ local function extract_cost_value(entry, power_type)
   return nil
 end
 
+local function tbl_idx_raw(t, k)
+  return t[k]
+end
+
+local function safe_field(t, k)
+  if type(t) ~= "table" then
+    return nil
+  end
+  local ok, v = pcall(tbl_idx_raw, t, k)
+  if ok then
+    return v
+  end
+  return nil
+end
+
+local function is_secret_val(core_tbl, v)
+  if v == nil then
+    return false
+  end
+  local fn = g_get(core_tbl, "issecretvalue")
+  if type(fn) == "function" then
+    local ok, res = pcall(fn, v)
+    if ok and res == true then
+      return true
+    end
+  end
+  return false
+end
+
+local function safe_plain_str(core_tbl, v)
+  if v == nil or is_secret_val(core_tbl, v) then
+    return nil
+  end
+  if type(v) == "string" and v ~= "" then
+    return v
+  end
+  return nil
+end
+
+local function safe_plain_pos_num(core_tbl, v)
+  if v == nil or is_secret_val(core_tbl, v) then
+    return nil
+  end
+  if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge and v > 0 then
+    return v
+  end
+  return nil
+end
+
+local function resolve_exboss_scheduler(core_tbl)
+  local exboss = g_get(core_tbl, "ExBoss")
+  if type(exboss) ~= "table" then
+    return nil, nil
+  end
+  local tl = safe_field(exboss, "Timeline")
+  if type(tl) ~= "table" then
+    return nil, exboss
+  end
+  local sched = safe_field(tl, "Scheduler")
+  if type(sched) ~= "table" then
+    return nil, exboss
+  end
+  return sched, exboss
+end
+
 local CAP_DEGRADATION_SPECS = {
   { key = "core", catalog_key = "core.time", severity = "critical", reason = "global core table missing", impact = "suite runs inert offline fallback" },
   { key = "object_manager", catalog_key = "core.object_manager.get_all_objects", severity = "critical", reason = "core.object_manager.get_local_player or get_all_objects missing", impact = "idle with no unit or roster tracking" },
@@ -173,6 +238,8 @@ local CAP_DEGRADATION_SPECS = {
   { key = "cooldown_tracker", catalog_key = "common/utility/cooldown_tracker", severity = "optional", reason = "common/utility/cooldown_tracker absent", impact = "optional defensive/kick readiness tracker unavailable" },
   { key = "dbm", catalog_key = "DBM", severity = "optional", reason = "DBM.RegisterCallback unavailable", impact = "DBM boss timer bridge disabled" },
   { key = "bigwigs", catalog_key = "BigWigs", severity = "optional", reason = "BigWigs/AceEvent-3.0 unavailable", impact = "BigWigs/LittleWigs boss timer bridge disabled" },
+  { key = "exboss", catalog_key = "ExBoss", severity = "optional", reason = "ExBoss.Timeline.Scheduler unavailable", impact = "ExBoss raid and Mythic+ timer bridge disabled" },
+  { key = "exwindtools", catalog_key = "ExwindTools", severity = "optional", reason = "ExwindTools event bus unavailable", impact = "ExBoss phase transition and timeline hint events disabled" },
 }
 
 local DEFAULT_POWER_TYPES = {
@@ -263,6 +330,11 @@ function M.create_live()
     _caps_cached_at = -1e9,
     _degraded_cache = nil,
     _bw_listener = nil,
+    _exboss_out = {},
+    _exboss_pool = {},
+    _exwind_ref = nil,
+    _exwind_events = nil,
+    _exwind_owner = "SylvanasHealingSuite_ExBossBridge",
   }
 
   function adapter:power_types()
@@ -344,6 +416,12 @@ function M.create_live()
     if not bw then
       bw = type(g_get(core_tbl, "BigWigsLoader")) == "table" or type(g_get(core_tbl, "BigWigs")) == "table"
     end
+    local sched = resolve_exboss_scheduler(core_tbl)
+    local has_exboss = type(sched) == "table" and (
+      type(safe_field(sched, "GetActiveTimers")) == "function" or type(safe_field(sched, "_active")) == "table"
+    )
+    local exwind = g_get(core_tbl, "ExwindTools")
+    local has_exwind = type(exwind) == "table" and type(safe_field(exwind, "RegisterEvent")) == "function"
     local lp = self:get_local_player()
     local has_equipped = false
     if lp ~= nil then
@@ -375,6 +453,8 @@ function M.create_live()
       cooldown_tracker = type(self._cooldown_tracker) == "table",
       dbm = type(dbm) == "table" and type(dbm.RegisterCallback) == "function",
       bigwigs = bw,
+      exboss = has_exboss,
+      exwindtools = has_exwind,
       cast_callback = has_path(core_tbl, "register_on_spell_cast_callback"),
       legit_cast_callback = has_path(core_tbl, "register_on_legit_spell_cast_callback"),
       unload_callback = has_path(core_tbl, "register_on_unload_callback"),
@@ -1303,22 +1383,176 @@ function M.create_live()
     return nil
   end
 
-  --- Register DBM and BigWigs/LittleWigs timer bridges.
-  --- Accepts either `handlers = { on_timer_start/start, on_timer_stop/stop, on_message/msg }`
+  --- Read active timers from ExBoss.Timeline.Scheduler (fixed, fixed_ai, trash, blizzard).
+  --- Returns nil when ExBoss is absent, or a pooled normalized array (possibly empty).
+  function adapter:get_exboss_timers()
+    local c0 = self._core
+    local sched = resolve_exboss_scheduler(c0)
+    if sched == nil then
+      return nil
+    end
+
+    local active_tbl = nil
+    local get_active = safe_field(sched, "GetActiveTimers")
+    if type(get_active) == "function" then
+      local ok_act, res = pcall(get_active, sched)
+      if ok_act and type(res) == "table" then
+        active_tbl = res
+      end
+    else
+      local raw_act = safe_field(sched, "_active")
+      if type(raw_act) == "table" then
+        active_tbl = raw_act
+      end
+    end
+    if type(active_tbl) ~= "table" then
+      return nil
+    end
+
+    local wow_now = nil
+    local get_time = g_get(c0, "GetTime")
+    if type(get_time) == "function" then
+      local ok_gt, gt_val = pcall(get_time)
+      if ok_gt and type(gt_val) == "number" and gt_val == gt_val and gt_val ~= math.huge and gt_val ~= -math.huge then
+        wow_now = gt_val
+      end
+    end
+    if wow_now == nil then
+      wow_now = self:now()
+    end
+
+    local enc_id = nil
+    local get_enc = safe_field(sched, "GetCurrentEncounterID")
+    if type(get_enc) == "function" then
+      local ok_enc, raw_eid = pcall(get_enc, sched)
+      if ok_enc then
+        enc_id = safe_plain_pos_num(c0, raw_eid)
+      end
+    end
+
+    local out = self._exboss_out
+    local pool = self._exboss_pool
+    local n = 0
+
+    local function push_timer(t)
+      if n >= 128 or type(t) ~= "table" then
+        return
+      end
+      if safe_field(t, "disabled") == true or safe_field(t, "castFired") == true then
+        return
+      end
+      if safe_field(t, "trashReadyAt") ~= nil then
+        return
+      end
+
+      local paused = (safe_field(t, "fixedAIPaused") == true)
+      local cast_t = safe_plain_pos_num(c0, safe_field(t, "castTime"))
+      local rem = nil
+      if paused then
+        rem = safe_plain_pos_num(c0, safe_field(t, "pausedRemaining"))
+          or safe_plain_pos_num(c0, safe_field(t, "remaining"))
+      end
+      if rem == nil and cast_t ~= nil then
+        rem = cast_t - wow_now
+      elseif rem == nil then
+        rem = safe_plain_pos_num(c0, safe_field(t, "remaining"))
+      end
+      if rem == nil or rem <= 0 then
+        return
+      end
+
+      local dur = safe_plain_pos_num(c0, safe_field(t, "duration")) or rem
+      local sid = safe_plain_pos_num(c0, safe_field(t, "spellID"))
+        or safe_plain_pos_num(c0, safe_field(t, "spellIdentifier"))
+        or 0
+      local raw_id = safe_plain_str(c0, safe_field(t, "id"))
+        or safe_plain_pos_num(c0, safe_field(t, "id"))
+        or safe_plain_str(c0, safe_field(t, "timelineEventID"))
+        or safe_plain_pos_num(c0, safe_field(t, "timelineEventID"))
+        or safe_plain_pos_num(c0, safe_field(t, "eventID"))
+        or (sid > 0 and sid or nil)
+        or tostring(n + 1)
+
+      local src_kind = safe_plain_str(c0, safe_field(t, "source")) or "fixed"
+      local label = safe_plain_str(c0, safe_field(t, "timerBarName"))
+        or safe_plain_str(c0, safe_field(t, "baseDisplayName"))
+        or safe_plain_str(c0, safe_field(t, "displayName"))
+        or safe_plain_str(c0, safe_field(t, "timelineSpellName"))
+        or safe_plain_str(c0, safe_field(t, "name"))
+
+      local is_sec = false
+      if label == nil then
+        if is_secret_val(c0, safe_field(t, "displayName"))
+          or is_secret_val(c0, safe_field(t, "timerBarName"))
+          or is_secret_val(c0, safe_field(t, "timelineSpellName"))
+          or is_secret_val(c0, safe_field(t, "spellIdentifier")) then
+          is_sec = true
+        end
+        if sid > 0 then
+          local sn = self:get_spell_name(sid)
+          if type(sn) == "string" and sn ~= "" and not is_secret_val(c0, sn) then
+            label = sn
+          end
+        end
+        if label == nil then
+          label = "ExBoss#" .. tostring(sid > 0 and sid or raw_id)
+        end
+      end
+
+      local timer_eid = safe_plain_pos_num(c0, safe_field(t, "encounterID")) or enc_id
+
+      n = n + 1
+      local rec = pool[n]
+      if rec == nil then
+        rec = {}
+        pool[n] = rec
+      end
+      rec.id = tostring(raw_id)
+      rec.spell_id = sid
+      rec.name = label
+      rec.remaining_sec = rem
+      rec.duration = dur
+      rec.exboss_source = src_kind
+      rec.encounter_id = timer_eid
+      rec.is_paused = paused
+      rec.is_secret = is_sec
+      out[n] = rec
+    end
+
+    local arr_n = #active_tbl
+    if arr_n > 0 then
+      for i = 1, arr_n do
+        push_timer(active_tbl[i])
+      end
+    else
+      for _, t in pairs(active_tbl) do
+        push_timer(t)
+      end
+    end
+
+    for i = n + 1, #out do
+      out[i] = nil
+    end
+    return out
+  end
+
+  --- Register DBM, BigWigs/LittleWigs, and ExBoss/ExwindTools bridges.
+  --- Accepts either `handlers = { on_timer_start/start, on_timer_stop/stop, on_message/msg, on_phase }`
   --- or positional `(on_timer_start, on_timer_stop, on_message)`.
   function adapter:register_addon_bridges(handlers, maybe_stop, maybe_msg)
-    local on_timer_start, on_timer_stop, on_message
+    local on_timer_start, on_timer_stop, on_message, on_phase
     if type(handlers) == "table" then
       on_timer_start = handlers.on_timer_start or handlers.start
       on_timer_stop = handlers.on_timer_stop or handlers.stop
       on_message = handlers.on_message or handlers.msg
+      on_phase = handlers.on_phase
     else
       on_timer_start = handlers
       on_timer_stop = maybe_stop
       on_message = maybe_msg
     end
 
-    local dbm_ok, bw_ok = false, false
+    local dbm_ok, bw_ok, exwind_ok = false, false, false
     local dbm = g_get(self._core, "DBM")
     if type(dbm) == "table" and type(dbm.RegisterCallback) == "function" then
       self._dbm_ref = dbm
@@ -1375,12 +1609,121 @@ function M.create_live()
       end)
     end
 
-    return { dbm = dbm_ok, bigwigs = bw_ok }
+    local c0 = self._core
+    local sched = resolve_exboss_scheduler(c0)
+    local has_sched = type(sched) == "table" and (
+      type(safe_field(sched, "GetActiveTimers")) == "function" or type(safe_field(sched, "_active")) == "table"
+    )
+    local exwind = g_get(c0, "ExwindTools")
+    if type(exwind) == "table" and type(safe_field(exwind, "RegisterEvent")) == "function" then
+      self._exwind_ref = exwind
+      self._exwind_active = true
+      local owner = self._exwind_owner
+      local adapter_self = self
+      local events = {
+        "EXBOSS_BOSS_TRANSITION",
+        "EXBOSS_FIXED_AI_EVENT_SCHEDULED",
+        "EXBOSS_FIXED_AI_EVENT_FINISHED",
+        "EXBOSS_TIMER_FIVE_SEC_REMAINING",
+        "EXBOSS_TIMELINE_HINT",
+        "ENCOUNTER_END",
+      }
+      self._exwind_events = events
+
+      local function strip_ev(ev_name, a1, a2, a3, a4)
+        if not is_secret_val(c0, a1) and a1 == ev_name then
+          return a2, a3, a4, nil
+        end
+        return a1, a2, a3, a4
+      end
+
+      local function extract_payload_msg(ev_name, a1, a2, a3, a4)
+        local p1, p2, p3 = strip_ev(ev_name, a1, a2, a3, a4)
+        if type(p1) == "table" then
+          local sid = safe_plain_pos_num(c0, safe_field(p1, "spellID"))
+            or safe_plain_pos_num(c0, safe_field(p1, "spell_id"))
+          local lbl = safe_plain_str(c0, safe_field(p1, "timerBarName"))
+            or safe_plain_str(c0, safe_field(p1, "displayName"))
+            or safe_plain_str(c0, safe_field(p1, "name"))
+            or safe_plain_str(c0, safe_field(p1, "text"))
+          local pid = safe_plain_str(c0, safe_field(p1, "id"))
+            or safe_plain_pos_num(c0, safe_field(p1, "id"))
+            or safe_plain_pos_num(c0, safe_field(p1, "eventID"))
+          return sid, lbl, pid
+        end
+        local sid = safe_plain_pos_num(c0, p1) or safe_plain_pos_num(c0, p2)
+        local lbl = safe_plain_str(c0, p2) or safe_plain_str(c0, p1) or safe_plain_str(c0, p3)
+        local pid = safe_plain_str(c0, p1) or safe_plain_pos_num(c0, p1) or sid
+        return sid, lbl, pid
+      end
+
+      exwind_ok = pcall(function()
+        exwind:RegisterEvent("EXBOSS_BOSS_TRANSITION", owner, function(a1, a2, a3, a4)
+          if not adapter_self._exwind_active then return end
+          local enc_id, phase_val = strip_ev("EXBOSS_BOSS_TRANSITION", a1, a2, a3, a4)
+          if is_secret_val(c0, phase_val) then return end
+          if (type(phase_val) == "string" and phase_val ~= "") or type(phase_val) == "number" then
+            if type(on_phase) == "function" then
+              pcall(on_phase, phase_val, "exboss_transition")
+            end
+            if type(on_message) == "function" then
+              pcall(on_message, "ExBoss", safe_plain_pos_num(c0, enc_id), "Phase " .. tostring(phase_val))
+            end
+          end
+        end)
+
+        exwind:RegisterEvent("EXBOSS_FIXED_AI_EVENT_SCHEDULED", owner, function(a1, a2, a3, a4)
+          if not adapter_self._exwind_active then return end
+          local sid, lbl = extract_payload_msg("EXBOSS_FIXED_AI_EVENT_SCHEDULED", a1, a2, a3, a4)
+          if lbl and type(on_message) == "function" then
+            pcall(on_message, "ExBoss", sid, lbl)
+          end
+        end)
+
+        exwind:RegisterEvent("EXBOSS_FIXED_AI_EVENT_FINISHED", owner, function(a1, a2, a3, a4)
+          if not adapter_self._exwind_active then return end
+          local _sid, _lbl, pid = extract_payload_msg("EXBOSS_FIXED_AI_EVENT_FINISHED", a1, a2, a3, a4)
+          if pid ~= nil and type(on_timer_stop) == "function" then
+            pcall(on_timer_stop, "ExBoss", tostring(pid))
+          end
+        end)
+
+        exwind:RegisterEvent("EXBOSS_TIMER_FIVE_SEC_REMAINING", owner, function(a1, a2, a3, a4)
+          if not adapter_self._exwind_active then return end
+          local sid, lbl = extract_payload_msg("EXBOSS_TIMER_FIVE_SEC_REMAINING", a1, a2, a3, a4)
+          if lbl and type(on_message) == "function" then
+            pcall(on_message, "ExBoss", sid, lbl .. " (5s)")
+          end
+        end)
+
+        exwind:RegisterEvent("EXBOSS_TIMELINE_HINT", owner, function(a1, a2, a3, a4)
+          if not adapter_self._exwind_active then return end
+          local sid, lbl = extract_payload_msg("EXBOSS_TIMELINE_HINT", a1, a2, a3, a4)
+          if lbl and type(on_message) == "function" then
+            pcall(on_message, "ExBoss", sid, lbl)
+          end
+        end)
+
+        exwind:RegisterEvent("ENCOUNTER_END", owner, function()
+          if not adapter_self._exwind_active then return end
+          if type(on_timer_stop) == "function" then
+            pcall(on_timer_stop, "ExBoss", "*")
+          end
+        end)
+      end)
+    end
+
+    return {
+      dbm = dbm_ok,
+      bigwigs = bw_ok,
+      exboss = (has_sched or exwind_ok),
+      exwindtools = exwind_ok,
+    }
   end
 
-  --- Unregister DBM and BigWigs/AceEvent callbacks safely on unload.
+  --- Unregister DBM, BigWigs/AceEvent, and ExwindTools callbacks safely on unload.
   function adapter:unregister_addon_bridges()
-    local dbm_unreg, bw_unreg = false, false
+    local dbm_unreg, bw_unreg, exwind_unreg = false, false, false
     if self._dbm_ref and type(self._dbm_callbacks) == "table" then
       local dbm = self._dbm_ref
       if type(dbm.UnregisterCallback) == "function" then
@@ -1408,7 +1751,26 @@ function M.create_live()
       end
       self._ace_ref = nil
     end
-    return { dbm = dbm_unreg, bigwigs = bw_unreg }
+    self._exwind_active = false
+    if self._exwind_ref then
+      local exwind = self._exwind_ref
+      local owner = self._exwind_owner
+      local events = self._exwind_events
+      if type(safe_field(exwind, "UnregisterEvent")) == "function" and type(events) == "table" then
+        exwind_unreg = pcall(function()
+          for i = 1, #events do
+            exwind:UnregisterEvent(events[i], owner)
+          end
+        end)
+      elseif type(safe_field(exwind, "UnregisterAllEvents")) == "function" then
+        exwind_unreg = pcall(exwind.UnregisterAllEvents, exwind, owner)
+      else
+        exwind_unreg = true
+      end
+      self._exwind_ref = nil
+      self._exwind_events = nil
+    end
+    return { dbm = dbm_unreg, bigwigs = bw_unreg, exboss = exwind_unreg }
   end
 
   function adapter:register_on_spell_cast_callback(cb)

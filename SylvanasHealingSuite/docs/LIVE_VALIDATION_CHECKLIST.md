@@ -19,6 +19,7 @@
 - [ ] **Moving-Cast Behavior (`[P2-BUG-05]`)** — Run continuously while strafing: confirm `Sheilun's Gift`, `Spiritfont` EM (`1.0s`), and non-Vivacious `Vivify` are suppressed, while instants, `Celestial Conduit (443028)`, and `Mana Tea (115294)` (`-40%` move speed) remain allowed.
 - [ ] **Lifecycle Draw Cleanup (`[P2-BUG-08]`)** — Verify drawings clear immediately on encounter end, player death, zoning, spec swap, and plugin unload.
 - [ ] **Spell Cast Callback & Buff Types** — Verify `register_on_spell_cast_callback` argument shape and `common/enums.buff_type` integer values.
+- [ ] **ExBoss & ExwindTools Live Timer Bridge (`optional`)** — Verify live `ExBoss.Timeline.Scheduler:GetActiveTimers()`, `GetTime()` clock alignment across `fixed`/`fixed_ai`/`trash`/`blizzard` bars, Midnight `12.0` `issecretvalue()` safety on Blizzard timeline bars, and `ExwindTools` `EXBOSS_BOSS_TRANSITION` phase switches & `ENCOUNTER_END` cleanup.
 - [ ] **Manual Control Invariant** — Confirm plugin performs **zero** automatic casts in live combat.
 
 ## 3. Season 2 Live (`12.1.7.71586`) Checklist

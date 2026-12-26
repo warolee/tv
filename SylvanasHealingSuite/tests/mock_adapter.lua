@@ -500,6 +500,8 @@ function M.new(opts)
       cooldown_tracker = true,
       dbm = false,
       bigwigs = false,
+      exboss = false,
+      exwindtools = false,
       cast_callback = true,
       legit_cast_callback = true,
       unload_callback = true,
@@ -527,6 +529,7 @@ function M.new(opts)
     _buff_manager = opts.buff_manager,
     _combat_forecast = opts.combat_forecast,
     _cooldown_tracker = opts.cooldown_tracker,
+    _exboss_timers = opts.exboss_timers,
   }
 
   local function record_draw(fn_name, ...)
@@ -954,12 +957,24 @@ function M.new(opts)
     return self._izi_spells[key]
   end
 
+  function a:get_exboss_timers()
+    return self._exboss_timers
+  end
+
+  function a:set_exboss_timers(timers)
+    self._exboss_timers = timers
+    if type(timers) == "table" then
+      self._caps.exboss = true
+    end
+  end
+
   function a:register_addon_bridges(handlers, maybe_stop, maybe_msg)
-    local on_start, on_stop, on_msg
+    local on_start, on_stop, on_msg, on_phase
     if type(handlers) == "table" then
       on_start = handlers.on_timer_start or handlers.start
       on_stop = handlers.on_timer_stop or handlers.stop
       on_msg = handlers.on_message or handlers.msg
+      on_phase = handlers.on_phase
     else
       on_start = handlers
       on_stop = maybe_stop
@@ -969,8 +984,23 @@ function M.new(opts)
       start = on_start,
       stop = on_stop,
       msg = on_msg,
+      phase = on_phase,
     }
-    return { dbm = self._caps.dbm == true, bigwigs = self._caps.bigwigs == true }
+    return {
+      dbm = self._caps.dbm == true,
+      bigwigs = self._caps.bigwigs == true,
+      exboss = self._caps.exboss == true or self._exboss_timers ~= nil,
+      exwindtools = self._caps.exwindtools == true,
+    }
+  end
+
+  function a:unregister_addon_bridges()
+    self._bridge_hooks = nil
+    return {
+      dbm = self._caps.dbm == true,
+      bigwigs = self._caps.bigwigs == true,
+      exboss = self._caps.exwindtools == true,
+    }
   end
 
   function a:emit_bw_bar(key, text, time_sec)
@@ -1001,6 +1031,26 @@ function M.new(opts)
   function a:emit_dbm_announce(msg, spell_id)
     if self._bridge_hooks and type(self._bridge_hooks.msg) == "function" then
       self._bridge_hooks.msg("DBM", tonumber(spell_id), tostring(msg or ""))
+    end
+  end
+  function a:emit_exboss_transition(phase_val, encounter_id)
+    if self._bridge_hooks then
+      if type(self._bridge_hooks.phase) == "function" then
+        self._bridge_hooks.phase(phase_val, "exboss_transition")
+      end
+      if type(self._bridge_hooks.msg) == "function" then
+        self._bridge_hooks.msg("ExBoss", tonumber(encounter_id), "Phase " .. tostring(phase_val))
+      end
+    end
+  end
+  function a:emit_exboss_message(msg, spell_id)
+    if self._bridge_hooks and type(self._bridge_hooks.msg) == "function" then
+      self._bridge_hooks.msg("ExBoss", tonumber(spell_id), tostring(msg or ""))
+    end
+  end
+  function a:emit_exboss_stop(id)
+    if self._bridge_hooks and type(self._bridge_hooks.stop) == "function" then
+      self._bridge_hooks.stop("ExBoss", id)
     end
   end
 

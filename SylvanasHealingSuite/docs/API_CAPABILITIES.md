@@ -1,23 +1,23 @@
 # API Capabilities Matrix — SylvanasHealingSuite `v0.2.0`
 
-**Source of Truth:** `core/api_capabilities.lua` (`111` total cataloged entries, read-only Panel 9 diagnostics via `Panels.render_api_diagnostics`)  
-**Authoritative Reference:** `bluesilvi/project-sylvanas` `legacy/_api` stubs (`core_api.lua`, `go_api.lua`, helper modules) + `SylvanasDPSSuite` live usage.  
-**Verification Date:** `2026-12-25` (Phase 2 `[P2-BUG-11]`)
+**Source of Truth:** `core/api_capabilities.lua` (`113` total cataloged entries, read-only Panel 9 diagnostics via `Panels.render_api_diagnostics`)  
+**Authoritative Reference:** `bluesilvi/project-sylvanas` `legacy/_api` stubs (`core_api.lua`, `go_api.lua`, helper modules), `SylvanasDPSSuite` live usage, and inspected `ExBoss` runtime sources.  
+**Verification Date:** `2026-12-26` (`ExBoss` + `ExwindTools` optional addon bridge integration)
 
 > **Honesty Rule:** Offline mock tests **never** promote an entry to `verified_live`. Currently **`verified_live = 0`**.
 
-## 1. Seven-Status Breakdown (`111` Entries)
+## 1. Seven-Status Breakdown (`113` Entries)
 
 | Status | Count | Meaning |
 | --- | ---: | --- |
 | `documented` | **`78`** | Present in checked Project Sylvanas `_api` documentation stubs |
 | `verified_offline` | **`5`** | Contract verified offline against stubs & deterministic tests (NOT live client) |
 | `verified_live` | **`0`** | Live Midnight healing client check has **NOT** been executed yet |
-| `optional` | **`7`** | Optional modules/APIs (incl. `core.play_sound_by_id`) |
+| `optional` | **`9`** | Optional modules/APIs (`core.play_sound_by_id`, `DBM`, `BigWigs`, `AceEvent-3.0`, `ExBoss`, `ExwindTools`, etc.) |
 | `inferred` | **`2`** | Inferred from existing plugin usage; not explicitly typed in stubs |
 | `unavailable` | **`13`** | Confirmed absent or intentionally disabled (`policy_disabled`) |
 | `pending_live_validation` | **`6`** | Probed safely; exact live behavior/units require live-client check |
-| **Total** | **`111`** | Immutable defensive copies returned by `APICapabilities.get()` / `all()` |
+| **Total** | **`113`** | Immutable defensive copies returned by `APICapabilities.get()` / `all()` |
 
 ## 2. Six `pending_live_validation` Entries
 

@@ -298,6 +298,18 @@ local CATALOG = {
     source = "LibStub",
     notes = "Handles both function and callable-table LibStub conventions.",
   },
+  ["ExBoss"] = {
+    status = "optional",
+    category = "addon_bridge",
+    source = "global ExBoss.Timeline.Scheduler",
+    notes = "Optional boss and Mythic+ trash timer bridge via ExBoss.Timeline.Scheduler:GetActiveTimers() (fixed, fixed_ai, trash, blizzard; secret-safe and GetTime-normalized).",
+  },
+  ["ExwindTools"] = {
+    status = "optional",
+    category = "addon_bridge",
+    source = "global ExwindTools event bus",
+    notes = "Optional ExBoss event bridge for EXBOSS_BOSS_TRANSITION, EXBOSS_FIXED_AI_EVENT_SCHEDULED/FINISHED, EXBOSS_TIMER_FIVE_SEC_REMAINING, EXBOSS_TIMELINE_HINT, and ENCOUNTER_START/END.",
+  },
 
   -- Inferred runtime behaviors
   ["inferred_connection_state"] = {

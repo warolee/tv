@@ -46,24 +46,27 @@ local function contains_any(lower_text, keywords)
   return false
 end
 
-local KW_ENRAGE = { "enrage", "berserk", "soft enrage", "wipe" }
-local KW_PHASE = { "phase", "stage", "intermission", "transition" }
+local KW_ENRAGE = { "enrage", "berserk", "soft enrage", "wipe", "狂暴" }
+local KW_PHASE = { "phase", "stage", "intermission", "transition", "阶段", "转阶段" }
 local KW_TANK_BUSTER = {
   "tank", "buster", "slam", "crush", "cleave", "rend", "smash",
   "pierce", "impale", "mortal", "sunder", "bite", "claws", "execute",
+  "坦克", "重击", "顺劈", "碎甲", "破甲",
 }
-local KW_HEAL_ABSORB = { "healing absorb", "heal absorb", "necrotic", "absorb shield" }
-local KW_DISPEL = { "dispel", "magic", "poison", "curse", "disease", "cleanse", "purge", "hex", "afflict" }
+local KW_HEAL_ABSORB = { "healing absorb", "heal absorb", "necrotic", "absorb shield", "治疗吸收", "吸收盾" }
+local KW_DISPEL = { "dispel", "magic", "poison", "curse", "disease", "cleanse", "purge", "hex", "afflict", "驱散", "中毒", "诅咒", "疾病" }
 local KW_RAID_DAMAGE = {
   "aoe", "raid", "nova", "quake", "pulse", "storm", "burst", "eruption",
   "shockwave", "explosion", "roar", "wail", "shriek", "tempest", "cataclysm",
   "blast", "wave", "beam", "bomb", "infest", "blizzard",
+  "全团", "冲击波", "新星", "震荡", "爆炸", "咆哮", "风暴",
 }
 local KW_MOVEMENT = {
   "move", "spread", "stack", "soak", "dodge", "run", "swirl", "frontal",
   "knock", "push", "pull", "charge", "leap", "meteor", "drop",
+  "躲避", "分散", "分摊", "点名", "击退", "击飞", "头前",
 }
-local KW_ADDS = { "adds", "summon", "spawn", "reinforce", "portal", "rift" }
+local KW_ADDS = { "adds", "summon", "spawn", "reinforce", "portal", "rift", "小怪", "召唤", "增援" }
 
 --- Plain-keyword timer/event classifier (zero regex alternation).
 function M.classify_text(text)
@@ -243,6 +246,7 @@ function M.new(adapter)
     _adapter = adapter,
     _timers = {},
     _timer_count = 0,
+    _exboss_seen = {},
     _messages = Util.new_ring_buffer(MAX_MESSAGES),
     _messages_dirty = false,
     _spell_name_cache = {},
@@ -507,7 +511,7 @@ function M.new(adapter)
   function inst:bind_adapter(override_adapter)
     local a = override_adapter or self._adapter
     if a == nil or type(a.register_addon_bridges) ~= "function" then
-      return { dbm = false, bigwigs = false }
+      return { dbm = false, bigwigs = false, exboss = false }
     end
     self._adapter = a
     local ok, res = pcall(a.register_addon_bridges, a, {
@@ -520,11 +524,14 @@ function M.new(adapter)
       on_message = function(src, sid, msg)
         self:on_message(src, sid, msg)
       end,
+      on_phase = function(phase, reason)
+        self:set_phase(phase, reason)
+      end,
     })
     if ok and type(res) == "table" then
       return res
     end
-    return { dbm = false, bigwigs = false }
+    return { dbm = false, bigwigs = false, exboss = false }
   end
 
   --- Clear transient encounter timers and boss state on encounter/combat end.
@@ -555,9 +562,12 @@ function M.new(adapter)
     end
   end
 
-  local function match_active_encounter(inst_name, boss_name)
+  local function match_active_encounter(inst_name, boss_name, exboss_enc_id)
     if #inst._encounter_list == 1 then
       return inst._encounter_list[1]
+    end
+    if is_pos_num(exboss_enc_id) and inst._encounters[exboss_enc_id] ~= nil then
+      return inst._encounters[exboss_enc_id]
     end
     local bl = (type(boss_name) == "string" and boss_name ~= "") and string.lower(boss_name) or nil
     local il = (type(inst_name) == "string" and inst_name ~= "") and string.lower(inst_name) or nil
@@ -649,6 +659,84 @@ function M.new(adapter)
 
     prune_expired(now)
 
+    local exboss_enc_id = nil
+    if a ~= nil and type(a.get_exboss_timers) == "function" then
+      local ok_ex, ex_list = pcall(a.get_exboss_timers, a)
+      if ok_ex and type(ex_list) == "table" then
+        local seen = self._exboss_seen
+        clear_table(seen)
+        for i = 1, #ex_list do
+          local ex = ex_list[i]
+          if type(ex) == "table" then
+            if exboss_enc_id == nil and is_pos_num(ex.encounter_id) then
+              exboss_enc_id = ex.encounter_id
+            end
+            local rem = Util.safe_num(ex.remaining_sec, 0)
+            if rem > 0 then
+              local tid = tostring(ex.id or ex.spell_id or i)
+              local key = "ExBoss:" .. tid
+              seen[key] = true
+              local sid = is_pos_num(ex.spell_id) and ex.spell_id or 0
+              local label = (type(ex.name) == "string" and ex.name ~= "") and ex.name or tid
+              local dur = Util.safe_num(ex.duration, rem)
+              if dur < rem then dur = rem end
+              local cat, sev, def_dur = classify_with_def(sid, label)
+              local conf
+              if ex.is_secret == true and cat == "unknown" then
+                conf = 0.50
+              else
+                conf = (cat == "unknown") and 0.70 or 0.90
+              end
+              local existing = self._timers[key]
+              if existing == nil then
+                if self._timer_count >= MAX_TIMERS then
+                  evict_one_timer()
+                end
+                self._timer_count = self._timer_count + 1
+                self._timers[key] = {
+                  key = key,
+                  id = tid,
+                  spell_id = sid,
+                  name = label,
+                  category = cat,
+                  severity = sev,
+                  duration = (def_dur > 0) and def_dur or dur,
+                  bar_duration = dur,
+                  started_at = now,
+                  expires_at = now + rem,
+                  confidence = conf,
+                  source = "ExBoss",
+                  exboss_source = ex.exboss_source or "fixed",
+                  paused = (ex.is_paused == true),
+                  _poll_synced = true,
+                }
+              else
+                existing.id = tid
+                existing.spell_id = sid
+                existing.name = label
+                existing.category = cat
+                existing.severity = sev
+                existing.duration = (def_dur > 0) and def_dur or dur
+                existing.bar_duration = dur
+                existing.expires_at = now + rem
+                existing.confidence = conf
+                existing.source = "ExBoss"
+                existing.exboss_source = ex.exboss_source or existing.exboss_source or "fixed"
+                existing.paused = (ex.is_paused == true)
+                existing._poll_synced = true
+              end
+            end
+          end
+        end
+        for k, t in pairs(self._timers) do
+          if t.source == "ExBoss" and t._poll_synced == true and not seen[k] then
+            self._timers[k] = nil
+            self._timer_count = math.max(0, self._timer_count - 1)
+          end
+        end
+      end
+    end
+
     clear_array(st.timers)
     clear_array(st.active_casts)
     clear_array(st.damage_timeline)
@@ -674,6 +762,7 @@ function M.new(adapter)
           severity = t.severity,
           confidence = t.confidence,
           source = t.source,
+          exboss_source = t.exboss_source,
         }
         st.timers[t_idx] = snap
         tl_idx = tl_idx + 1
@@ -786,7 +875,7 @@ function M.new(adapter)
         inst_name = iname
       end
     end
-    local def = match_active_encounter(inst_name, boss_name)
+    local def = match_active_encounter(inst_name, boss_name, exboss_enc_id)
     self._active_encounter_def = def
     if def ~= nil then
       self._encounter_def = def
@@ -794,7 +883,7 @@ function M.new(adapter)
       st.encounter_name = (type(def.name) == "string") and def.name or ""
       st.instance_name = (inst_name ~= "") and inst_name or ((type(def.instance_name) == "string") and def.instance_name or "")
     else
-      st.encounter_id = nil
+      st.encounter_id = exboss_enc_id
       st.encounter_name = ""
       st.instance_name = inst_name
     end

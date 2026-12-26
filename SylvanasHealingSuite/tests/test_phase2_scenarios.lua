@@ -1070,11 +1070,12 @@ function M.run()
       T.assert_true(ctx.prediction.primary.confidence < 0.70)
     end)
 
-    T.it("api 64: APICapabilities 111-entry catalog uses 7 statuses with verified_live=0 and Panel 9 renders read-only", function()
+    T.it("api 64: APICapabilities 113-entry catalog uses 7 statuses with verified_live=0 and Panel 9 renders read-only", function()
       local sum = APICapabilities.summary_counts()
-      T.assert_eq(sum.total, 111)
+      T.assert_eq(sum.total, 113)
       T.assert_eq(sum.verified_live, 0)
       T.assert_eq(sum.verified_offline, 5)
+      T.assert_eq(sum.optional, 9)
       local allowed = {
         documented = true, verified_offline = true, verified_live = true,
         optional = true, inferred = true, unavailable = true, pending_live_validation = true,
@@ -1085,7 +1086,7 @@ function M.run()
         n = n + 1
         T.assert_true(allowed[entry.status] == true, "bad status: " .. tostring(entry.status))
       end
-      T.assert_eq(n, 111)
+      T.assert_eq(n, 113)
       local rot = make_mock_rot()
       Panels.render_api_diagnostics(rot, 0, { api_summary = sum, adapter = MockAdapter.new(), config = Config.default_config() })
       T.assert_true(#rot._drawn > 0)
@@ -1236,6 +1237,51 @@ function M.run()
         local eq = Replay.traces_equal(base, mut)
         T.assert_false(eq, "expected diff detected for field " .. fields[i])
       end
+    end)
+
+    T.it("exboss 75: EncounterState reconciles live ExBoss timers, preserves DBM bars, classifies CN/EN, and cleans vanishing timers", function()
+      local adapter = MockAdapter.new({
+        now = 100.0,
+        caps = { dbm = true, bigwigs = false, exboss = true, exwindtools = true },
+        exboss_timers = {
+          { id = "eb_raid", spell_id = 450001, name = "全团冲击波", remaining_sec = 4.2, duration = 20, exboss_source = "fixed", encounter_id = 3201 },
+          { id = "eb_trash", spell_id = 450002, name = "Tank Buster Smash", remaining_sec = 7.0, duration = 15, exboss_source = "trash", encounter_id = 3201 },
+        },
+      })
+      local es = EncounterState.new(adapter)
+      local b_res = es:bind_adapter(adapter)
+      T.assert_true(b_res.exboss)
+      T.assert_true(b_res.exwindtools)
+
+      adapter:emit_dbm_start("dbm_1", "Spread Soak", 12.0, 450009)
+      local st1 = es:update(Config.default_config(), adapter, { x = 0, y = 0, z = 0 }, {})
+      T.assert_true(st1.has_timeline_data)
+      T.assert_eq(st1.encounter_id, 3201)
+      T.assert_eq(st1.timer_count, 3)
+      T.assert_not_nil(st1.next_raid_damage)
+      T.assert_eq(st1.next_raid_damage.source, "ExBoss")
+      T.assert_eq(st1.next_raid_damage.exboss_source, "fixed")
+      T.assert_not_nil(st1.next_tank_buster)
+      T.assert_eq(st1.next_tank_buster.exboss_source, "trash")
+
+      -- Vanishing ExBoss timer removed on next poll while DBM timer stays intact
+      adapter:set_exboss_timers({
+        { id = "eb_trash", spell_id = 450002, name = "Tank Buster Smash", remaining_sec = 5.0, duration = 15, exboss_source = "trash", encounter_id = 3201 },
+      })
+      adapter:emit_exboss_transition(2, 3201)
+      adapter:advance_time(2.0)
+      local st2 = es:update(Config.default_config(), adapter, { x = 0, y = 0, z = 0 }, {})
+      T.assert_eq(st2.phase, 2)
+      T.assert_eq(st2.phase_reason, "exboss_transition")
+      T.assert_eq(st2.timer_count, 2, "removed ExBoss timer dropped while DBM bar remains")
+      T.assert_eq(st2.damage_timeline[1].exboss_source, "trash")
+
+      local rot = make_mock_rot()
+      Panels.render_encounter_info(rot, 0, {
+        analysis = { encounter = st2 },
+        config = Config.default_config(),
+      })
+      T.assert_true(#rot._drawn > 0)
     end)
   end)
 end
