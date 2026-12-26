@@ -234,8 +234,8 @@ function M.render(runtime)
   elseif exec_cfg.enabled == true and exec_cfg.mode == "live" then
     exec_tag = "LIVE"
   end
-  local is_paused = (exec_cfg.paused == true) or (last_exec ~= nil and last_exec.paused == true)
-  local is_ovr = (last_exec ~= nil and last_exec.reason_code == "MANUAL_OVERRIDE_ACTIVE")
+  local is_paused = (exec_cfg.paused == true) or (last_exec ~= nil and (last_exec.paused == true or last_exec.reason_code == "REJECT_PAUSED"))
+  local is_ovr = (last_exec ~= nil and (last_exec.reason_code == "MANUAL_OVERRIDE_ACTIVE" or last_exec.reason_code == "REJECT_MANUAL_OVERRIDE"))
   if is_paused then
     exec_tag = exec_tag .. "|PAUSED"
   elseif is_ovr then

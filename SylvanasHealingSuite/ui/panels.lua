@@ -671,10 +671,10 @@ function M.render_healing_overview(rot, y0, runtime)
   local ex_status = tostring((last_exec and last_exec.status) or (exec_cfg.enabled and "idle" or "disabled"))
   local ex_paused = (exec_cfg.paused == true) or (exec_diag and exec_diag.paused == true)
   local ex_reason = tostring((last_exec and last_exec.reason_code) or "-")
-  local ex_disp = exec_diag and Util.safe_num(exec_diag.dispatched, 0) or 0
-  local ex_blk = exec_diag and Util.safe_num(exec_diag.blocked, 0) or 0
+  local ex_disp = exec_diag and Util.safe_num(exec_diag.executed or exec_diag.dispatched, 0) or 0
+  local ex_blk = exec_diag and Util.safe_num(exec_diag.rejected or exec_diag.blocked, 0) or 0
   y = line(rot, x, y, ex_paused and pal.warn_text or pal.text_secondary, string.format(
-    "Exec: %s/%s | status=%s | paused=%s | last=%s (disp:%d blk:%d)",
+    "Exec: %s/%s | status=%s | paused=%s | last=%s (exec:%d rej:%d)",
     ex_mode, ex_backend, ex_status, tostring(ex_paused == true), ex_reason, ex_disp, ex_blk))
 
   if runtime_error or suite_disabled then

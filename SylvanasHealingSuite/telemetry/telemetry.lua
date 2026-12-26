@@ -721,13 +721,14 @@ function M.new(cfg, opts)
     if not self._enabled or type(exec_res) ~= "table" then
       return false
     end
-    local ts = is_finite(exec_res.t) and exec_res.t or (self._last_t or 0)
-    local dispatched = (exec_res.dispatched == true)
+    local ts = is_finite(exec_res.t) and exec_res.t or (is_finite(exec_res.at) and exec_res.at or (self._last_t or 0))
+    local dispatched = (exec_res.executed == true) or (exec_res.dispatched == true)
     local status = trunc_str(exec_res.status or "unknown", 32)
+    local rcode = trunc_str(exec_res.reason_code or "", 64)
     self._executions_total = self._executions_total + 1
     if dispatched then
       self._executions_dispatched = self._executions_dispatched + 1
-    elseif status == "blocked" or status == "failed" or status == "paused" then
+    elseif status == "rejected" or status == "blocked" or status == "failed" or status == "paused" then
       self._executions_blocked = self._executions_blocked + 1
     end
     self.executions:push({
@@ -735,11 +736,11 @@ function M.new(cfg, opts)
       status = status,
       mode = trunc_str(exec_res.mode or "manual", 24),
       backend = trunc_str(exec_res.backend or "", 32),
-      reason_code = trunc_str(exec_res.reason_code or "", 64),
+      reason_code = rcode,
       spell_id = clamp_int(exec_res.spell_id, 0, nil, 0),
       target_key = trunc_str(exec_res.target_key or "", 80),
       dispatched = dispatched,
-      paused = (exec_res.paused == true),
+      paused = (exec_res.paused == true) or (rcode == "REJECT_PAUSED"),
       gate = trunc_str(exec_res.gate or "", 40),
     })
     return true

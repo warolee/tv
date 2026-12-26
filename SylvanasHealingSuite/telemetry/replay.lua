@@ -1046,8 +1046,8 @@ function M.replay_with_execution(records, opts)
       backend = tostring(exec_res and exec_res.backend or ""),
       spell_id = math.floor(Util.safe_num(exec_res and exec_res.spell_id, 0)),
       target_key = tostring(exec_res and exec_res.target_key or ""),
-      dispatched = (exec_res ~= nil and exec_res.dispatched == true),
-      paused = (exec_res ~= nil and exec_res.paused == true),
+      dispatched = (exec_res ~= nil and (exec_res.executed == true or exec_res.dispatched == true)),
+      paused = (exec_res ~= nil and (exec_res.paused == true or exec_res.reason_code == "REJECT_PAUSED")),
     }
     entry.encounter_intel = {
       event_count = math.floor(Util.safe_num(ei and ei.event_count, 0)),
