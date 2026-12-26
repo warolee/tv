@@ -21,6 +21,9 @@ local modules = {
   "tests/test_adversarial_audit",
   "tests/test_phase2_audit",
   "tests/test_phase2_scenarios",
+  "tests/test_v030_execution",
+  "tests/test_v030_encounter_intel",
+  "tests/test_v030_visualization",
 }
 
 local run_bench = false

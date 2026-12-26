@@ -1074,7 +1074,62 @@ function M.new(opts)
       pcall(self._spell_cast_cbs[i], data)
     end
   end
-  function a:is_key_pressed(_vk) return false end
+  function a:is_key_pressed(vk)
+    if type(self._pressed_keys) == "table" and vk ~= nil then
+      return self._pressed_keys[vk] == true
+    end
+    return false
+  end
+
+  function a:set_key_pressed(vk, pressed)
+    self._pressed_keys = self._pressed_keys or {}
+    self._pressed_keys[vk] = (pressed == true)
+  end
+
+  function a:set_execution_transport(tbl)
+    self._exec_transport = (type(tbl) == "table") and tbl or nil
+  end
+
+  function a:get_execution_transport()
+    return self._exec_transport
+  end
+
+  function a:set_secret_spell(spell_id, is_sec)
+    self._secret_spells = self._secret_spells or {}
+    self._secret_spells[spell_id] = (is_sec == true)
+  end
+
+  function a:set_secret_target(unit, is_sec)
+    self._secret_targets = self._secret_targets or {}
+    if unit ~= nil then
+      self._secret_targets[unit] = (is_sec == true)
+    end
+  end
+
+  function a:is_secret_value(v)
+    if v == nil then
+      return false
+    end
+    if type(self._secret_spells) == "table" and self._secret_spells[v] == true then
+      return true
+    end
+    if type(self._secret_targets) == "table" and self._secret_targets[v] == true then
+      return true
+    end
+    if type(v) == "table" and v.__secret == true then
+      return true
+    end
+    return false
+  end
+
+  function a:get_cast_log()
+    return self._cast_log or {}
+  end
+
+  function a:record_mock_cast(entry)
+    self._cast_log = self._cast_log or {}
+    self._cast_log[#self._cast_log + 1] = entry
+  end
 
   return a
 end
