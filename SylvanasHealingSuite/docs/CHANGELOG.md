@@ -10,7 +10,11 @@ All notable changes are documented in [Keep a Changelog](https://keepachangelog.
   - Added `APIAdapter:get_exboss_timers()` polling `ExBoss.Timeline.Scheduler:GetActiveTimers()` (with `_active` fallback) across all 4 ExBoss timer sources (`"fixed"`, `"fixed_ai"`, `"trash"`, `"blizzard"`), normalizing `castTime` against WoW `GetTime()`, skipping `disabled`/`castFired`/`trashReadyAt` timers, respecting `fixedAIPaused`/`pausedRemaining`, and guarding WoW `12.0` Midnight tainted secret values (`issecretvalue`).
   - Subscribed to `ExwindTools` events (`EXBOSS_BOSS_TRANSITION`, `EXBOSS_FIXED_AI_EVENT_SCHEDULED`, `EXBOSS_FIXED_AI_EVENT_FINISHED`, `EXBOSS_TIMER_FIVE_SEC_REMAINING`, `EXBOSS_TIMELINE_HINT`, `ENCOUNTER_END`) in `register_addon_bridges()` with clean `UnregisterEvent` teardown in `unregister_addon_bridges()`.
   - Reconciled polled ExBoss timers in `EncounterState:update()` (preserving DBM/BigWigs/manual timers while dropping vanished ExBoss timers), added ExBoss `encounter_id` fallback, `EXBOSS_BOSS_TRANSITION` phase routing (`on_phase`), and common Chinese + English mechanic keywords in `EncounterState.classify_text()`.
-  - Added ExBoss unit, secret-value safety, and end-to-end scenario tests (`tests/test_core_api.lua`, `tests/test_phase2_scenarios.lua`; `260/260 PASS` on Lua 5.4.6 & LuaJIT 2.1).
+  - Added ExBoss unit, secret-value safety, and end-to-end scenario tests (`tests/test_core_api.lua`, `tests/test_phase2_scenarios.lua`; `261/261 PASS` on Lua 5.4.6 & LuaJIT 2.1).
+
+### Fixed
+- **Live Sandbox `os == nil` Crash (`core/runtime_manager.lua:503`, `:49`, `:587`):** Replaced eager `os.clock()` calls inside `safe_now_us`, `tick_analysis`, and `tick_draw` with guarded `safe_now_sec` / `fallback_clock_sec` (`type(os) == "table" and type(os.clock) == "function"`), eliminating the `attempt to index a nil value` error reported in the live Project Sylvanas client.
+- **UI `safe_require` Sandbox Guard (`ui/*.lua`):** Guarded `package.loaded` indexing in `safe_require` across `ui/hud.lua`, `ui/astro_ui.lua`, `ui/control_panel.lua`, and `ui/panels.lua`.
 
 ## [0.2.0] — 2026-12-25
 

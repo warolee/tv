@@ -20,8 +20,8 @@ A modular, strictly informational (**manual-control only**), encounter-aware hea
 
 ```bash
 cd SylvanasHealingSuite
-lua5.4 tests/run_tests.lua                                     # 260/260 passed
-luajit tests/run_tests.lua                                     # 260/260 passed
+lua5.4 tests/run_tests.lua                                     # 261/261 passed
+luajit tests/run_tests.lua                                     # 261/261 passed
 lua5.4 tests/benchmark.lua --warmup=50 --ticks=300             # 5p/20p/40p + 2k endurance
 luajit tests/benchmark.lua --warmup=500 --ticks=1000           # steady-state JIT
 lua5.4 tests/stress_phase2.lua                                 # 100k fuzz + 100k 40p endurance + pred audit
@@ -30,7 +30,7 @@ luajit tests/stress_phase2.lua
 
 ## `v0.2.0` Status Snapshot
 
-- **Automated Tests:** **`260/260 PASS`** (`9` modules on Lua `5.4.6` & `LuaJIT 2.1.1703358377`)
+- **Automated Tests:** **`261/261 PASS`** (`9` modules on Lua `5.4.6` & `LuaJIT 2.1.1703358377`)
 - **Stress & Endurance:** **`100,000`** fuzz transitions + **`100,000`** 40p endurance ticks (`0` exceptions, `0` manual violations, `bounds_ok=true`, `0 KB` retained leak verified) on both runtimes
 - **Performance (`v0.1.0-rc1 -> v0.2.0`, `50w/300m`, zero `jit.off()`):** LuaJIT aborts `30,374 -> 0`, blacklists `4,005 -> 0`; Lua 5.4 `40p` **PASS** (`1.513 ms` p95), `5p`/`20p` p95 `0.606`/`1.076 ms` (`-48%`/`-51%`); LuaJIT `40p` median **`0.503–0.671 ms`** (`p95 3.26–3.94 ms` due to Linux ASLR `mcode` arena flushes — see `docs/PERFORMANCE_COMPARISON.md`)
 - **API Catalog (`113` entries, 7 statuses):** `78` documented, `5` verified_offline, **`0` verified_live**, `9` optional, `2` inferred, `13` unavailable, `6` pending_live_validation

@@ -39,6 +39,23 @@ local Telemetry          = require("telemetry/telemetry")
 
 local M = {}
 
+local function fallback_clock_sec()
+  if type(os) == "table" and type(os.clock) == "function" then
+    return os.clock()
+  end
+  return 0
+end
+
+local function safe_now_sec(adapter)
+  if adapter ~= nil and type(adapter.now) == "function" then
+    local ok, v = pcall(adapter.now, adapter)
+    if ok and type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then
+      return v
+    end
+  end
+  return fallback_clock_sec()
+end
+
 local function safe_now_us(adapter)
   if adapter ~= nil and type(adapter.now_us) == "function" then
     local ok, v = pcall(adapter.now_us, adapter)
@@ -46,7 +63,7 @@ local function safe_now_us(adapter)
       return v
     end
   end
-  return os.clock() * 1e6
+  return fallback_clock_sec() * 1e6
 end
 
 local function make_fail_safe_rec(action_id, reason_code, reason_text)
@@ -500,7 +517,7 @@ function M.new(adapter, opts)
       return dis
     end
 
-    local now = self.adapter and self.adapter.now and Util.safe_method(self.adapter, "now", os.clock()) or os.clock()
+    local now = safe_now_sec(self.adapter)
     local interval_ms = Util.safe_num(cfg.runtime and cfg.runtime.analysisIntervalMs, 50)
     if not force and not has_interval_elapsed(self._last_analysis_at, now, interval_ms) then
       return self.last_rec
@@ -584,7 +601,7 @@ function M.new(adapter, opts)
         return { ok = true, skipped = true, reason = "player_dead" }
       end
     end
-    local now = self.adapter and self.adapter.now and Util.safe_method(self.adapter, "now", os.clock()) or os.clock()
+    local now = safe_now_sec(self.adapter)
     local interval_ms = Util.safe_num(cfg.runtime and cfg.runtime.drawIntervalMs, 33)
     if not force and not has_interval_elapsed(self._last_draw_at, now, interval_ms) then
       return self.last_draw

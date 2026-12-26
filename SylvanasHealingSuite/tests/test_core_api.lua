@@ -748,6 +748,27 @@ function M.run()
       end
       T.assert_true(logged, "runtime_manager.lua:466 passed wrong args to Util.throttle_error so error was silently dropped")
     end)
+
+    T.it("runtime_manager: sandboxed runtime with os == nil executes tick_analysis, tick_draw, and on_unload without nil-index errors", function()
+      local members, me = MockAdapter.make_group(5, { in_combat = true, hp_pct = 75 })
+      local adapter = MockAdapter.new({ now = 25.0, player = me, objects = members })
+      adapter.now = nil
+      adapter.now_us = nil
+      local prev_os = rawget(_G, "os")
+      rawset(_G, "os", nil)
+      local ok, err = pcall(function()
+        local rm = RuntimeManager.new(adapter)
+        rm:preflight()
+        local rec = rm:tick_analysis(true)
+        T.assert_not_nil(rec)
+        T.assert_true(rec.reason_code ~= "RUNTIME_ERROR", "must not hit RUNTIME_ERROR when os == nil: " .. tostring(rec.reason))
+        local dr = rm:tick_draw(true)
+        T.assert_true(dr.ok == true)
+        rm:on_unload()
+      end)
+      rawset(_G, "os", prev_os)
+      if not ok then error(err, 0) end
+    end)
   end)
 end
 

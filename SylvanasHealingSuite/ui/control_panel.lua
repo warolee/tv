@@ -11,13 +11,14 @@
 local M = {}
 
 local function safe_require(p)
-  local prev = package.loaded[p]
+  local loaded = (type(package) == "table" and type(package.loaded) == "table") and package.loaded or nil
+  local prev = loaded and loaded[p] or nil
   local ok, mod = pcall(require, p)
   if ok then
     return mod
   end
-  if prev == nil and package.loaded[p] ~= nil then
-    package.loaded[p] = nil
+  if loaded and prev == nil and loaded[p] ~= nil then
+    loaded[p] = nil
   end
   return nil
 end

@@ -9,18 +9,18 @@
 
 | Suite | Runtime | Result | Exit Code |
 | --- | --- | --- | --- |
-| `SylvanasHealingSuite/tests/run_tests.lua` (9 modules, `v0.2.0+exboss`) | **Lua 5.4.6** | **`260/260 passed, 0 failed`** | **`0`** |
-| `SylvanasHealingSuite/tests/run_tests.lua` (9 modules, `v0.2.0+exboss`) | **LuaJIT 2.1.1703358377** | **`260/260 passed, 0 failed`** | **`0`** |
+| `SylvanasHealingSuite/tests/run_tests.lua` (9 modules, `v0.2.0+exboss`) | **Lua 5.4.6** | **`261/261 passed, 0 failed`** | **`0`** |
+| `SylvanasHealingSuite/tests/run_tests.lua` (9 modules, `v0.2.0+exboss`) | **LuaJIT 2.1.1703358377** | **`261/261 passed, 0 failed`** | **`0`** |
 | `SylvanasHealingSuite/tests/stress_phase2.lua` (`100k` fuzz + `100k` 40p endurance + 40p pred) | **Lua 5.4.6** | **`fuzz=true endurance=true prediction=true`** (`0` exc, `0` violations) | **`0`** |
 | `SylvanasHealingSuite/tests/stress_phase2.lua` (`100k` fuzz + `100k` 40p endurance + 40p pred) | **LuaJIT 2.1.1703358377** | **`fuzz=true endurance=true prediction=true`** (`0` exc, `0` violations) | **`0`** |
 | `SylvanasDPSSuite/tests/run_tests.lua` (regression, untouched) | **Lua 5.4.6** | **`60/60 passed, 0 failed`** | **`0`** |
 | `SylvanasDPSSuite/tests/run_tests.lua` (regression, untouched) | **LuaJIT 2.1.1703358377** | **`60/60 passed, 0 failed`** | **`0`** |
 
-## 2. Test Module Breakdown (`260` Tests Across `9` Modules)
+## 2. Test Module Breakdown (`261` Tests Across `9` Modules)
 
 | Test Module | Tests | Coverage |
 | --- | ---: | --- |
-| `tests/test_core_api.lua` | `27` | `util`, pure-data parser, `api_capabilities` (`113`), `api_adapter` (DBM/BigWigs + **ExBoss/ExwindTools** + Midnight secret-value guards), `config`, `persistence`, `spec_registry` v3, `profiler`, `group_model`, `runtime_manager`, `[BUG-01..02]` |
+| `tests/test_core_api.lua` | `28` | `util`, pure-data parser, `api_capabilities` (`113`), `api_adapter` (DBM/BigWigs + **ExBoss/ExwindTools** + Midnight secret-value guards), `config`, `persistence`, `spec_registry` v3, `profiler`, `group_model`, `runtime_manager` (`os == nil` sandbox test), `[BUG-01..02]` |
 | `tests/test_healing_engine.lua` | `28` | All 8 `engine/*` modules, clock regression, ms/sec aura norm, subgroups, disconnect grace, bounded caches, `[BUG-03..04]` |
 | `tests/test_mistweaver.lua` | `28` | S2/S3 PTR, Essence Font removed (`11.0.0`), Hero Trees, Apex, Vital Expenditure, Detox, RWK-talented/untalented (#20 updated per `[P2-BUG-04]`), `[BUG-05..09]` |
 | `tests/test_profiles.lua` | `18` | `environment_detector`, `mythic_plus_profile`, `raid_profile` (up to 40p), `profile_manager` |
@@ -29,7 +29,7 @@
 | `tests/test_adversarial_audit.lua` | `25` | Static DFS/no-cast/absent-API/dynamic-exec/layer/MW-ID/Lua-compat scans, 500-step fuzz, 600-tick endurance, `jq` JSON, `[BUG-17..20]` |
 | `tests/test_phase2_audit.lua` | `13` | Phase 2 regression suite verifying `[P2-BUG-01]` through `[P2-BUG-13]` |
 | `tests/test_phase2_scenarios.lua` | `75` | **14** M+ 5p scenarios, **14** Raid 10/20/30/40p scenarios, **14** Prediction `{1,3,5,10,30}`s + 40-scenario Pearson correlation, **16** Drawing & 35-def audit tests, **17** Boundary/API/Persistence/Lifecycle/Replay/**ExBoss** integration tests |
-| **Total** | **`260`** | **`0` failures on Lua 5.4.6 & LuaJIT 2.1** |
+| **Total** | **`261`** | **`0` failures on Lua 5.4.6 & LuaJIT 2.1** |
 
 ## 3. Stress & Endurance Evidence (`tests/stress_phase2.lua`)
 
