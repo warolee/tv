@@ -52,11 +52,19 @@ local function handle_cast(spell_id, caster, target)
   pcall(runtime.on_spell_cast, runtime, spell_id, caster, target)
 end
 
+local function handle_legit_cast(spell_id, caster, target)
+  if runtime.on_legit_spell_cast then
+    pcall(runtime.on_legit_spell_cast, runtime, spell_id, caster, target)
+  else
+    pcall(runtime.on_spell_cast, runtime, spell_id, caster, target)
+  end
+end
+
 if core and core.register_on_spell_cast_callback then
   pcall(core.register_on_spell_cast_callback, handle_cast)
 end
 if core and core.register_on_legit_spell_cast_callback then
-  pcall(core.register_on_legit_spell_cast_callback, handle_cast)
+  pcall(core.register_on_legit_spell_cast_callback, handle_legit_cast)
 end
 
 if core and core.register_on_unload_callback then

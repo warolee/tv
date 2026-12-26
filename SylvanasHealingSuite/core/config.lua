@@ -9,11 +9,13 @@ local Util = require("core/util")
 local M = {}
 
 M.SUITE_NAME    = "SylvanasHealingSuite"
-M.SUITE_VERSION = "0.2.0"
+M.SUITE_VERSION = "0.3.0"
 M.BUILD_TAG     = "midnight-12.1.7-s2+12.2.0-s3ptr"
 
 M.SEASON_MODES = { "season2_live", "season3_ptr" }
 M.PROFILE_MODES = { "auto", "mythic_plus", "raid" }
+M.EXECUTION_MODES = { "manual", "simulated", "live" }
+M.EXECUTION_BACKENDS = { "auto", "spell_queue", "izi_sdk", "core_input", "manual", "simulated" }
 M.TIER_SET_OVERRIDES = {
   "auto",
   "none",
@@ -31,6 +33,15 @@ M.COLOR_PRESETS = {
   "tritanopia",
   "high_contrast",
 }
+M.VISUAL_PRESETS = {
+  "minimal",
+  "mythic_plus",
+  "raid",
+  "mistweaver",
+  "encounter",
+  "developer",
+  "custom",
+}
 M.UI_MODES = { "compact", "expanded" }
 
 local ACTIVE_PROFILES = { "mythic_plus", "raid" }
@@ -47,13 +58,20 @@ local ENUM_SETS = {
   ["config.seasonMode"] = make_set(M.SEASON_MODES),
   ["config.activeProfile"] = make_set(ACTIVE_PROFILES),
   ["config.profileMode"] = make_set(M.PROFILE_MODES),
+  ["config.execution.mode"] = make_set(M.EXECUTION_MODES),
+  ["config.execution.backend"] = make_set(M.EXECUTION_BACKENDS),
   ["config.drawing.preset"] = make_set(M.COLOR_PRESETS),
+  ["config.drawing.visualPreset"] = make_set(M.VISUAL_PRESETS),
   ["config.ui.mode"] = make_set(M.UI_MODES),
   ["config.specs.monk_mistweaver.tierSetOverride"] = make_set(M.TIER_SET_OVERRIDES),
 }
 
 local OPEN_NUMERIC_MAPS = {
   ["config.specs.monk_mistweaver.coeffOverrides"] = true,
+}
+
+local COLOR_OVERRIDES_MAPS = {
+  ["config.drawing.colorOverrides"] = true,
 }
 
 M.PROFILES = {
@@ -112,18 +130,46 @@ function M.default_config()
     drawing = {
       enabled = true,
       preset = "default",
+      visualPreset = "custom",
       opacity = 0.85,
       scale = 1.0,
+      thickness = 1.5,
       durationScale = 1.0,
+      updateFrequencyHz = 30,
       maxPrimitivesPerFrame = 128,
       showWorldMarkers = true,
       showScreenMarkers = true,
       showRangeIndicators = true,
+      showMeleeRange = true,
       showTimeline = true,
+      showCooldownTimeline = false,
+      showManaForecast = false,
+      showHealthForecast = false,
       showGroupPositions = false,
       showHotCoverage = true,
+      showProtectionIndicators = true,
+      showDispelMarkers = true,
+      showStackSpread = true,
+      showDeveloperOverlay = false,
       showExperimental = false,
       showLowConfidence = false,
+      colorOverrides = {},
+    },
+    execution = {
+      enabled = false,
+      mode = "manual",
+      backend = "auto",
+      paused = false,
+      pauseKeyVk = 0,
+      manualOverrideSec = 0.75,
+      dedupeWindowSec = 0.20,
+      maxRecommendationAgeSec = 0.25,
+      queueWindowSec = 0.15,
+      allowEmergencyPreempt = true,
+      cancelChannelOnEmergency = true,
+      protectCelestialConduit = true,
+      requireInCombat = false,
+      minConfidence = 0.35,
     },
     ui = {
       mode = "compact",
@@ -139,6 +185,8 @@ function M.default_config()
       sampleEveryTicks = 1,
       maxSnapshots = 600,
       maxRecommendations = 400,
+      maxExecutions = 300,
+      maxEncounterHistory = 24,
       maxEvents = 600,
       maxCasts = 300,
       maxDeaths = 50,
@@ -234,6 +282,20 @@ local function validate_node(schema, incoming, path)
         for mk, mv in pairs(v) do
           if not is_finite_number(mv) then
             return false, string.format("%s[%s] must be a finite number", field_path, tostring(mk))
+          end
+        end
+      elseif et == "table" and COLOR_OVERRIDES_MAPS[field_path] then
+        for mk, mv in pairs(v) do
+          if type(mk) ~= "string" or type(mv) ~= "table" then
+            return false, string.format("%s[%s] must be an RGBA table", field_path, tostring(mk))
+          end
+          local chans = { "r", "g", "b", "a" }
+          for ci = 1, #chans do
+            local ch = chans[ci]
+            local cv = mv[ch]
+            if cv ~= nil and (not is_finite_number(cv) or cv < 0 or cv > 255) then
+              return false, string.format("%s[%s].%s must be in [0, 255]", field_path, mk, ch)
+            end
           end
         end
       elseif et == "table" and not Util.is_array(expected) then

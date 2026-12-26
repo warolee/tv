@@ -36,6 +36,7 @@ local S3Encounters       = require("data/encounters_midnight_s3_ptr")
 
 local ProfileManager     = require("profiles/profile_manager")
 local Telemetry          = require("telemetry/telemetry")
+local ExecutionEngine    = require("execution/execution_engine")
 
 local M = {}
 
@@ -153,6 +154,7 @@ function M.new(adapter, opts)
   local recommendation_engine = RecommendationEngine.new()
   local profile_manager = ProfileManager.new()
   local telemetry = Telemetry.new(cfg)
+  local execution_engine = opts.execution_engine or ExecutionEngine.new(opts.execution_opts)
 
   local compiled_lib = compile_encounter_libs()
   local draw_engine = DrawEngine.new(adapter, { library = compiled_lib })
@@ -180,12 +182,14 @@ function M.new(adapter, opts)
     draw_engine = draw_engine,
     profile_manager = profile_manager,
     telemetry = telemetry,
+    execution_engine = execution_engine,
     encounter_library = compiled_lib,
     active_spec = nil,
     analysis_enabled = (cfg.runtime and cfg.runtime.enabled ~= false),
     last_rec = nil,
     last_analysis = nil,
     last_draw = nil,
+    last_execution = nil,
     last_err = nil,
     on_profile_applied = opts.on_profile_applied,
     _ui_sync_fn = nil,
@@ -198,6 +202,13 @@ function M.new(adapter, opts)
     _last_instance_id = nil,
     _last_map_id = nil,
     _unloaded = false,
+    _state_rev = 0,
+    _spec_ctx = {},
+    _rec_ctx = {},
+    _profile_ctx = {},
+    _tel_ctx = {},
+    _draw_ctx = {},
+    _bundle = {},
   }
 
   local function sync_season_encounters()
@@ -278,16 +289,28 @@ function M.new(adapter, opts)
       caster = payload.caster
       target = payload.target
     end
+    local t_now = safe_now_sec(self.adapter)
     if self.combat_state and self.combat_state.on_spell_cast then
       pcall(self.combat_state.on_spell_cast, self.combat_state, spell_id, caster, target)
     end
+    if self.execution_engine and self.execution_engine.on_spell_cast then
+      pcall(self.execution_engine.on_spell_cast, self.execution_engine, spell_id, caster, target, t_now)
+    end
     if self.telemetry and self.telemetry.record_cast then
-      local t_now = self.adapter and self.adapter.now and Util.safe_method(self.adapter, "now", 0) or 0
       local sname = (self.adapter and self.adapter.get_spell_name)
         and Util.safe_method1(self.adapter, "get_spell_name", spell_id, "") or ""
       local tname = (type(target) == "table" or type(target) == "userdata")
         and Util.safe_method(target, "get_name", "") or ""
       pcall(self.telemetry.record_cast, self.telemetry, spell_id, sname, tname, t_now, "callback")
+    end
+  end
+
+  function rm:on_legit_spell_cast(spell_id, caster, target)
+    self:on_spell_cast(spell_id, caster, target)
+    if self.execution_engine and self.execution_engine.on_legit_spell_cast then
+      local sid = type(spell_id) == "table" and (spell_id.spell_id or spell_id.id) or spell_id
+      local t_now = safe_now_sec(self.adapter)
+      pcall(self.execution_engine.on_legit_spell_cast, self.execution_engine, sid, t_now, self.config)
     end
   end
 
@@ -427,20 +450,21 @@ function M.new(adapter, opts)
     local cooldowns = self.cooldown_analysis:evaluate(combat, encounter, active_spec, cfg, self.adapter)
     local prediction = self.prediction_engine:predict(roster, health, mana, encounter, cfg)
 
-    local spec_ctx = {
-      adapter = self.adapter,
-      combat_state = self.combat_state,
-      combat = combat,
-      roster = roster,
-      group_state = self.group_state,
-      encounter = encounter,
-      health = health,
-      mana = mana,
-      cooldowns = cooldowns,
-      prediction = prediction,
-      cfg = cfg,
-      now = now,
-    }
+    local spec_ctx = self._spec_ctx
+    spec_ctx.adapter = self.adapter
+    spec_ctx.combat_state = self.combat_state
+    spec_ctx.combat = combat
+    spec_ctx.roster = roster
+    spec_ctx.group_state = self.group_state
+    spec_ctx.encounter = encounter
+    spec_ctx.health = health
+    spec_ctx.mana = mana
+    spec_ctx.cooldowns = cooldowns
+    spec_ctx.prediction = prediction
+    spec_ctx.cfg = cfg
+    spec_ctx.now = now
+    spec_ctx.spec_diag = nil
+
     local spec_diag = nil
     if active_spec and type(active_spec.analyze) == "function" then
       local ok_a, res_a = pcall(active_spec.analyze, spec_ctx)
@@ -450,51 +474,65 @@ function M.new(adapter, opts)
     end
     spec_ctx.spec_diag = spec_diag
 
-    local rec = self.recommendation_engine:synthesize({
-      active_spec = active_spec,
-      combat = combat,
-      combat_state = self.combat_state,
-      roster = roster,
-      encounter = encounter,
-      health = health,
-      mana = mana,
-      cooldowns = cooldowns,
-      prediction = prediction,
-      spec_diag = spec_diag,
-      cfg = cfg,
-      adapter = self.adapter,
-      now = now,
-    })
+    local rec_ctx = self._rec_ctx
+    rec_ctx.active_spec = active_spec
+    rec_ctx.combat = combat
+    rec_ctx.combat_state = self.combat_state
+    rec_ctx.roster = roster
+    rec_ctx.encounter = encounter
+    rec_ctx.health = health
+    rec_ctx.mana = mana
+    rec_ctx.cooldowns = cooldowns
+    rec_ctx.prediction = prediction
+    rec_ctx.spec_diag = spec_diag
+    rec_ctx.cfg = cfg
+    rec_ctx.adapter = self.adapter
+    rec_ctx.now = now
+
+    local rec = self.recommendation_engine:synthesize(rec_ctx)
     rec.manual_control = true
+    if rec.generated_at == nil then
+      rec.generated_at = now
+    end
 
-    local profile_report = self.profile_manager:evaluate({
-      adapter = self.adapter,
-      combat = combat,
-      roster = roster,
-      encounter = encounter,
-      health = health,
-      mana = mana,
-      cooldowns = cooldowns,
-      prediction = prediction,
-      spec_diag = spec_diag,
-      rec = rec,
-      now = now,
-    }, cfg)
+    local profile_ctx = self._profile_ctx
+    profile_ctx.adapter = self.adapter
+    profile_ctx.combat = combat
+    profile_ctx.roster = roster
+    profile_ctx.encounter = encounter
+    profile_ctx.health = health
+    profile_ctx.mana = mana
+    profile_ctx.cooldowns = cooldowns
+    profile_ctx.prediction = prediction
+    profile_ctx.spec_diag = spec_diag
+    profile_ctx.rec = rec
+    profile_ctx.now = now
 
-    return {
-      combat = combat,
-      roster = roster,
-      encounter = encounter,
-      health = health,
-      mana = mana,
-      cooldowns = cooldowns,
-      prediction = prediction,
-      profile_report = profile_report,
-      spec_diag = spec_diag,
-      rec = rec,
-      active_spec = active_spec,
-      now = now,
-    }
+    local profile_report = self.profile_manager:evaluate(profile_ctx, cfg)
+
+    local bundle = self._bundle
+    bundle.combat = combat
+    bundle.roster = roster
+    bundle.encounter = encounter
+    bundle.health = health
+    bundle.mana = mana
+    bundle.cooldowns = cooldowns
+    bundle.prediction = prediction
+    bundle.profile_report = profile_report
+    bundle.spec_diag = spec_diag
+    bundle.rec = rec
+    bundle.active_spec = active_spec
+    bundle.now = now
+    bundle.execution = nil
+
+    if self.execution_engine and type(self.execution_engine.evaluate_and_execute) == "function" then
+      local ok_ex, ex_res = pcall(self.execution_engine.evaluate_and_execute, self.execution_engine, rec, bundle, cfg, self.adapter, now)
+      if ok_ex and type(ex_res) == "table" then
+        bundle.execution = ex_res
+      end
+    end
+
+    return bundle
   end
 
   function rm:tick_analysis(force)
@@ -502,6 +540,7 @@ function M.new(adapter, opts)
       local unl = make_fail_safe_rec("suite_unloaded", "SUITE_UNLOADED", "Healing suite has been unloaded.")
       self.last_rec = unl
       self.last_analysis = nil
+      self.last_execution = nil
       return unl
     end
     if self._ui_sync_fn then
@@ -513,6 +552,7 @@ function M.new(adapter, opts)
       local dis = make_fail_safe_rec("suite_disabled", "SUITE_DISABLED", "Healing suite analysis is disabled.")
       self.last_rec = dis
       self.last_analysis = nil
+      self.last_execution = nil
       self.last_err = nil
       return dis
     end
@@ -535,6 +575,7 @@ function M.new(adapter, opts)
       local err_rec = make_fail_safe_rec("runtime_error", "RUNTIME_ERROR", "Analysis error: " .. err_msg)
       self.last_rec = err_rec
       self.last_analysis = nil
+      self.last_execution = nil
       if self.telemetry and self.telemetry.record_api_failure then
         pcall(self.telemetry.record_api_failure, self.telemetry, "runtime_analysis", err_msg, now)
       end
@@ -549,26 +590,32 @@ function M.new(adapter, opts)
       return err_rec
     end
 
+    self._state_rev = self._state_rev + 1
     self.last_err = nil
     bundle_or_err.rec.eval_time_us = elapsed_us
     self.last_analysis = bundle_or_err
     self.last_rec = bundle_or_err.rec
+    self.last_execution = bundle_or_err.execution
 
     if self.telemetry and self.telemetry.record then
-      pcall(self.telemetry.record, self.telemetry, {
-        t = bundle_or_err.now,
-        cfg = cfg,
-        combat = bundle_or_err.combat,
-        roster = bundle_or_err.roster,
-        health = bundle_or_err.health,
-        mana = bundle_or_err.mana,
-        cooldowns = bundle_or_err.cooldowns,
-        encounter = bundle_or_err.encounter,
-        prediction = bundle_or_err.prediction,
-        rec = bundle_or_err.rec,
-        active_spec = bundle_or_err.active_spec,
-        analysis_us = elapsed_us,
-      })
+      local tel_ctx = self._tel_ctx
+      tel_ctx.t = bundle_or_err.now
+      tel_ctx.cfg = cfg
+      tel_ctx.combat = bundle_or_err.combat
+      tel_ctx.roster = bundle_or_err.roster
+      tel_ctx.health = bundle_or_err.health
+      tel_ctx.mana = bundle_or_err.mana
+      tel_ctx.cooldowns = bundle_or_err.cooldowns
+      tel_ctx.encounter = bundle_or_err.encounter
+      tel_ctx.prediction = bundle_or_err.prediction
+      tel_ctx.rec = bundle_or_err.rec
+      tel_ctx.active_spec = bundle_or_err.active_spec
+      tel_ctx.analysis_us = elapsed_us
+      tel_ctx.execution = bundle_or_err.execution
+      pcall(self.telemetry.record, self.telemetry, tel_ctx)
+    end
+    if bundle_or_err.execution and self.telemetry and self.telemetry.record_execution then
+      pcall(self.telemetry.record_execution, self.telemetry, bundle_or_err.execution)
     end
 
     if self.persistence and self.persistence.maybe_flush then
@@ -608,17 +655,24 @@ function M.new(adapter, opts)
     end
     self._last_draw_at = now
 
-    local draw_ctx = {
-      now = now,
-      roster = a and a.roster or nil,
-      timers = a and a.encounter and a.encounter.timers or nil,
-      damage_timeline = a and a.encounter and a.encounter.damage_timeline or nil,
-      encounter_id = a and a.encounter and a.encounter.encounter_id or nil,
-      instance_name = a and a.encounter and a.encounter.instance_name or nil,
-      player_pos = a and a.combat and a.combat.pos or nil,
-      player = a and a.combat and a.combat.player or nil,
-      cfg = cfg,
-    }
+    local draw_ctx = self._draw_ctx
+    draw_ctx.now = now
+    draw_ctx.state_rev = self._state_rev
+    draw_ctx.roster = a and a.roster or nil
+    draw_ctx.timers = a and a.encounter and a.encounter.timers or nil
+    draw_ctx.damage_timeline = a and a.encounter and a.encounter.damage_timeline or nil
+    draw_ctx.encounter_id = a and a.encounter and a.encounter.encounter_id or nil
+    draw_ctx.instance_name = a and a.encounter and a.encounter.instance_name or nil
+    draw_ctx.encounter = a and a.encounter or nil
+    draw_ctx.cooldowns = a and a.cooldowns or nil
+    draw_ctx.mana = a and a.mana or nil
+    draw_ctx.health = a and a.health or nil
+    draw_ctx.prediction = a and a.prediction or nil
+    draw_ctx.execution = a and a.execution or nil
+    draw_ctx.spec_diag = a and a.spec_diag or nil
+    draw_ctx.player_pos = a and a.combat and a.combat.pos or nil
+    draw_ctx.player = a and a.combat and a.combat.player or nil
+    draw_ctx.cfg = cfg
 
     local t0 = safe_now_us(self.adapter)
     local ok, res = pcall(self.draw_engine.render, self.draw_engine, draw_ctx, cfg)
@@ -658,6 +712,9 @@ function M.new(adapter, opts)
 
   function rm:on_unload()
     self._unloaded = true
+    if self.execution_engine and type(self.execution_engine.on_unload) == "function" then
+      pcall(self.execution_engine.on_unload, self.execution_engine)
+    end
     if self.persistence and self.persistence.flush_now then
       pcall(self.persistence.flush_now, self.persistence)
     end
@@ -671,6 +728,7 @@ function M.new(adapter, opts)
       pcall(self.draw_engine.clear, self.draw_engine)
     end
     self.last_analysis = nil
+    self.last_execution = nil
     self.last_rec = make_fail_safe_rec("suite_unloaded", "SUITE_UNLOADED", "Healing suite has been unloaded.")
     self.last_draw = { ok = true, skipped = true, reason = "unloaded" }
   end
