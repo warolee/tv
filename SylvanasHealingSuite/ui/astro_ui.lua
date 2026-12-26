@@ -39,6 +39,23 @@ local COLOR_PRESET_LABELS = {
   "Default", "Deuteranopia", "Protanopia", "Tritanopia", "High Contrast",
 }
 
+local EXECUTION_MODES = Config.EXECUTION_MODES or { "manual", "simulated", "live" }
+local EXECUTION_MODE_LABELS = { "Manual (Advisory)", "Simulated (Offline)", "Live (Documented)" }
+
+local EXECUTION_BACKENDS = Config.EXECUTION_BACKENDS or {
+  "auto", "spell_queue", "izi_sdk", "core_input", "manual", "simulated",
+}
+local EXECUTION_BACKEND_LABELS = {
+  "Auto", "SpellQueue", "IZI SDK", "Core Input", "Manual", "Simulated",
+}
+
+local VISUAL_PRESETS = Config.VISUAL_PRESETS or {
+  "minimal", "mythic_plus", "raid", "mistweaver", "encounter", "developer", "custom",
+}
+local VISUAL_PRESET_LABELS = {
+  "Minimal", "Mythic+", "Raid", "Mistweaver", "Encounter", "Developer", "Custom",
+}
+
 local function enum_to_index(list, value)
   for i = 1, #list do
     if list[i] == value then
@@ -181,6 +198,7 @@ local function create_menu_elements(cfg)
   local draw    = cfg.drawing or {}
   local ui_cfg  = cfg.ui or {}
   local tel_cfg = cfg.telemetry or {}
+  local ex_cfg  = cfg.execution or {}
   local mw      = (cfg.specs and cfg.specs.monk_mistweaver) or {}
 
   local function make_tree()
@@ -216,6 +234,15 @@ local function create_menu_elements(cfg)
     cb_s3_experimental = make_cb(s3_active, eid("s3_experimental")),
     combo_tier_override= make_combo(enum_to_index(TIER_SET_MODES, mw.tierSetOverride or "auto"), eid("tier_override")),
 
+    -- Execution Engine controls
+    cb_exec_enabled    = make_cb(ex_cfg.enabled == true, eid("exec_enabled")),
+    combo_exec_mode    = make_combo(enum_to_index(EXECUTION_MODES, ex_cfg.mode or "manual"), eid("exec_mode")),
+    combo_exec_backend = make_combo(enum_to_index(EXECUTION_BACKENDS, ex_cfg.backend or "auto"), eid("exec_backend")),
+    cb_exec_paused     = make_cb(ex_cfg.paused == true, eid("exec_paused")),
+    cb_exec_preempt    = make_cb(ex_cfg.allowEmergencyPreempt ~= false, eid("exec_preempt")),
+    cb_exec_cancel_ch  = make_cb(ex_cfg.cancelChannelOnEmergency ~= false, eid("exec_cancel_ch")),
+    cb_exec_protect_cc = make_cb(ex_cfg.protectCelestialConduit ~= false, eid("exec_protect_cc")),
+
     -- UI display toggles
     cb_show_conf       = make_cb(ui_cfg.showConfidence ~= false, eid("show_conf")),
     cb_show_expl       = make_cb(ui_cfg.showExplanations ~= false, eid("show_expl")),
@@ -225,19 +252,30 @@ local function create_menu_elements(cfg)
     sl_ui_scale_pct    = make_sl(85, 200, unit_to_pct(ui_cfg.scale, 100), eid("ui_scale_pct")),
 
     -- Drawing settings
-    cb_draw_enabled    = make_cb(draw.enabled ~= false, eid("draw_enabled")),
-    combo_draw_preset  = make_combo(enum_to_index(COLOR_PRESETS, draw.preset or "default"), eid("draw_preset")),
-    sl_draw_opacity    = make_sl(0, 100, unit_to_pct(draw.opacity, 85), eid("draw_opacity")),
-    sl_draw_scale      = make_sl(25, 250, unit_to_pct(draw.scale, 100), eid("draw_scale")),
-    sl_draw_max_prims  = make_sl(16, 512, draw.maxPrimitivesPerFrame or 128, eid("draw_max_prims")),
-    cb_draw_world      = make_cb(draw.showWorldMarkers ~= false, eid("draw_world")),
-    cb_draw_screen     = make_cb(draw.showScreenMarkers ~= false, eid("draw_screen")),
-    cb_draw_range      = make_cb(draw.showRangeIndicators ~= false, eid("draw_range")),
-    cb_draw_timeline   = make_cb(draw.showTimeline ~= false, eid("draw_timeline")),
-    cb_draw_group      = make_cb(draw.showGroupPositions == true, eid("draw_group")),
-    cb_draw_hot        = make_cb(draw.showHotCoverage ~= false, eid("draw_hot")),
-    cb_draw_exp        = make_cb(draw.showExperimental == true, eid("draw_exp")),
-    cb_draw_low_conf   = make_cb(draw.showLowConfidence == true, eid("draw_low_conf")),
+    cb_draw_enabled      = make_cb(draw.enabled ~= false, eid("draw_enabled")),
+    combo_draw_preset    = make_combo(enum_to_index(COLOR_PRESETS, draw.preset or "default"), eid("draw_preset")),
+    combo_visual_preset  = make_combo(enum_to_index(VISUAL_PRESETS, draw.visualPreset or "custom"), eid("visual_preset")),
+    sl_draw_opacity      = make_sl(0, 100, unit_to_pct(draw.opacity, 85), eid("draw_opacity")),
+    sl_draw_scale        = make_sl(25, 250, unit_to_pct(draw.scale, 100), eid("draw_scale")),
+    sl_draw_thickness    = make_sl(50, 400, unit_to_pct(draw.thickness, 150), eid("draw_thickness")),
+    sl_draw_hz           = make_sl(5, 120, draw.updateFrequencyHz or 30, eid("draw_hz")),
+    sl_draw_max_prims    = make_sl(16, 512, draw.maxPrimitivesPerFrame or 128, eid("draw_max_prims")),
+    cb_draw_world        = make_cb(draw.showWorldMarkers ~= false, eid("draw_world")),
+    cb_draw_screen       = make_cb(draw.showScreenMarkers ~= false, eid("draw_screen")),
+    cb_draw_range        = make_cb(draw.showRangeIndicators ~= false, eid("draw_range")),
+    cb_draw_melee        = make_cb(draw.showMeleeRange ~= false, eid("draw_melee")),
+    cb_draw_timeline     = make_cb(draw.showTimeline ~= false, eid("draw_timeline")),
+    cb_draw_cd_tl        = make_cb(draw.showCooldownTimeline == true, eid("draw_cd_tl")),
+    cb_draw_mana_fc      = make_cb(draw.showManaForecast == true, eid("draw_mana_fc")),
+    cb_draw_hp_fc        = make_cb(draw.showHealthForecast == true, eid("draw_hp_fc")),
+    cb_draw_group        = make_cb(draw.showGroupPositions == true, eid("draw_group")),
+    cb_draw_hot          = make_cb(draw.showHotCoverage ~= false, eid("draw_hot")),
+    cb_draw_prot         = make_cb(draw.showProtectionIndicators ~= false, eid("draw_prot")),
+    cb_draw_dispel       = make_cb(draw.showDispelMarkers ~= false, eid("draw_dispel")),
+    cb_draw_ss           = make_cb(draw.showStackSpread ~= false, eid("draw_ss")),
+    cb_draw_dev          = make_cb(draw.showDeveloperOverlay == true, eid("draw_dev")),
+    cb_draw_exp          = make_cb(draw.showExperimental == true, eid("draw_exp")),
+    cb_draw_low_conf     = make_cb(draw.showLowConfidence == true, eid("draw_low_conf")),
 
     -- Mistweaver settings
     cb_mw_apexless     = make_cb(mw.preferApexlessInMPlus ~= false, eid("mw_apexless")),
@@ -264,6 +302,7 @@ local function push_to_menu(runtime, els, sync_state, astro)
   local draw    = cfg.drawing or {}
   local ui_cfg  = cfg.ui or {}
   local tel_cfg = cfg.telemetry or {}
+  local ex_cfg  = cfg.execution or {}
   local mw      = (cfg.specs and cfg.specs.monk_mistweaver) or {}
 
   set_cb(els.cb_enabled, rt_cfg.enabled ~= false)
@@ -284,6 +323,14 @@ local function push_to_menu(runtime, els, sync_state, astro)
 
   set_combo(els.combo_tier_override, enum_to_index(TIER_SET_MODES, mw.tierSetOverride or "auto"))
 
+  set_cb(els.cb_exec_enabled, ex_cfg.enabled == true)
+  set_combo(els.combo_exec_mode, enum_to_index(EXECUTION_MODES, ex_cfg.mode or "manual"))
+  set_combo(els.combo_exec_backend, enum_to_index(EXECUTION_BACKENDS, ex_cfg.backend or "auto"))
+  set_cb(els.cb_exec_paused, ex_cfg.paused == true)
+  set_cb(els.cb_exec_preempt, ex_cfg.allowEmergencyPreempt ~= false)
+  set_cb(els.cb_exec_cancel_ch, ex_cfg.cancelChannelOnEmergency ~= false)
+  set_cb(els.cb_exec_protect_cc, ex_cfg.protectCelestialConduit ~= false)
+
   set_cb(els.cb_show_conf, ui_cfg.showConfidence ~= false)
   set_cb(els.cb_show_expl, ui_cfg.showExplanations ~= false)
   set_cb(els.cb_show_fw_stats, ui_cfg.showFistweavingStats ~= false)
@@ -297,15 +344,26 @@ local function push_to_menu(runtime, els, sync_state, astro)
 
   set_cb(els.cb_draw_enabled, draw.enabled ~= false)
   set_combo(els.combo_draw_preset, enum_to_index(COLOR_PRESETS, draw.preset or "default"))
+  set_combo(els.combo_visual_preset, enum_to_index(VISUAL_PRESETS, draw.visualPreset or "custom"))
   set_sl(els.sl_draw_opacity, unit_to_pct(draw.opacity, 85))
   set_sl(els.sl_draw_scale, unit_to_pct(draw.scale, 100))
+  set_sl(els.sl_draw_thickness, unit_to_pct(draw.thickness, 150))
+  set_sl(els.sl_draw_hz, draw.updateFrequencyHz or 30)
   set_sl(els.sl_draw_max_prims, draw.maxPrimitivesPerFrame or 128)
   set_cb(els.cb_draw_world, draw.showWorldMarkers ~= false)
   set_cb(els.cb_draw_screen, draw.showScreenMarkers ~= false)
   set_cb(els.cb_draw_range, draw.showRangeIndicators ~= false)
+  set_cb(els.cb_draw_melee, draw.showMeleeRange ~= false)
   set_cb(els.cb_draw_timeline, draw.showTimeline ~= false)
+  set_cb(els.cb_draw_cd_tl, draw.showCooldownTimeline == true)
+  set_cb(els.cb_draw_mana_fc, draw.showManaForecast == true)
+  set_cb(els.cb_draw_hp_fc, draw.showHealthForecast == true)
   set_cb(els.cb_draw_group, draw.showGroupPositions == true)
   set_cb(els.cb_draw_hot, draw.showHotCoverage ~= false)
+  set_cb(els.cb_draw_prot, draw.showProtectionIndicators ~= false)
+  set_cb(els.cb_draw_dispel, draw.showDispelMarkers ~= false)
+  set_cb(els.cb_draw_ss, draw.showStackSpread ~= false)
+  set_cb(els.cb_draw_dev, draw.showDeveloperOverlay == true)
   set_cb(els.cb_draw_exp, draw.showExperimental == true)
   set_cb(els.cb_draw_low_conf, draw.showLowConfidence == true)
 
@@ -351,6 +409,7 @@ local function sync_from_menu(runtime, els, sync_state, astro)
   local draw    = cfg.drawing
   local ui_cfg  = cfg.ui
   local tel_cfg = cfg.telemetry
+  local ex_cfg  = cfg.execution
   local mw      = cfg.specs and cfg.specs.monk_mistweaver
   local changed = false
 
@@ -552,6 +611,14 @@ local function sync_from_menu(runtime, els, sync_state, astro)
         changed = true
       end
     end
+    local raw_vp = safe_get_num(els.combo_visual_preset)
+    if raw_vp ~= nil then
+      local vp = index_to_enum(VISUAL_PRESETS, raw_vp, draw.visualPreset or "custom")
+      if draw.visualPreset ~= vp then
+        draw.visualPreset = vp
+        changed = true
+      end
+    end
     local op_pct = safe_get_num(els.sl_draw_opacity)
     if op_pct ~= nil then
       local op = pct_to_unit(op_pct, 0.0, 1.0, draw.opacity or 0.85)
@@ -568,15 +635,65 @@ local function sync_from_menu(runtime, els, sync_state, astro)
         changed = true
       end
     end
+    local th_pct = safe_get_num(els.sl_draw_thickness)
+    if th_pct ~= nil then
+      local th = pct_to_unit(th_pct, 0.5, 4.0, draw.thickness or 1.5)
+      if draw.thickness ~= th then
+        draw.thickness = th
+        changed = true
+      end
+    end
+    pull_sl(els.sl_draw_hz, draw, "updateFrequencyHz", 5, 120)
     pull_sl(els.sl_draw_max_prims, draw, "maxPrimitivesPerFrame", 0, 4096)
     pull_cb(els.cb_draw_world, draw, "showWorldMarkers")
     pull_cb(els.cb_draw_screen, draw, "showScreenMarkers")
     pull_cb(els.cb_draw_range, draw, "showRangeIndicators")
+    pull_cb(els.cb_draw_melee, draw, "showMeleeRange")
     pull_cb(els.cb_draw_timeline, draw, "showTimeline")
+    pull_cb(els.cb_draw_cd_tl, draw, "showCooldownTimeline")
+    pull_cb(els.cb_draw_mana_fc, draw, "showManaForecast")
+    pull_cb(els.cb_draw_hp_fc, draw, "showHealthForecast")
     pull_cb(els.cb_draw_group, draw, "showGroupPositions")
     pull_cb(els.cb_draw_hot, draw, "showHotCoverage")
+    pull_cb(els.cb_draw_prot, draw, "showProtectionIndicators")
+    pull_cb(els.cb_draw_dispel, draw, "showDispelMarkers")
+    pull_cb(els.cb_draw_ss, draw, "showStackSpread")
+    pull_cb(els.cb_draw_dev, draw, "showDeveloperOverlay")
     pull_cb(els.cb_draw_exp, draw, "showExperimental")
     pull_cb(els.cb_draw_low_conf, draw, "showLowConfidence")
+  end
+
+  -- Execution settings (mirror pause/resume into execution_engine)
+  if ex_cfg then
+    pull_cb(els.cb_exec_enabled, ex_cfg, "enabled")
+    local raw_emode = safe_get_num(els.combo_exec_mode)
+    if raw_emode ~= nil then
+      local em = index_to_enum(EXECUTION_MODES, raw_emode, ex_cfg.mode or "manual")
+      if ex_cfg.mode ~= em then
+        ex_cfg.mode = em
+        changed = true
+      end
+    end
+    local raw_eback = safe_get_num(els.combo_exec_backend)
+    if raw_eback ~= nil then
+      local eb = index_to_enum(EXECUTION_BACKENDS, raw_eback, ex_cfg.backend or "auto")
+      if ex_cfg.backend ~= eb then
+        ex_cfg.backend = eb
+        changed = true
+      end
+    end
+    local prev_paused = (ex_cfg.paused == true)
+    pull_cb(els.cb_exec_paused, ex_cfg, "paused")
+    if (ex_cfg.paused == true) ~= prev_paused and runtime.execution_engine then
+      if ex_cfg.paused == true and type(runtime.execution_engine.pause) == "function" then
+        pcall(runtime.execution_engine.pause, runtime.execution_engine, "ui_toggle")
+      elseif ex_cfg.paused ~= true and type(runtime.execution_engine.resume) == "function" then
+        pcall(runtime.execution_engine.resume, runtime.execution_engine)
+      end
+    end
+    pull_cb(els.cb_exec_preempt, ex_cfg, "allowEmergencyPreempt")
+    pull_cb(els.cb_exec_cancel_ch, ex_cfg, "cancelChannelOnEmergency")
+    pull_cb(els.cb_exec_protect_cc, ex_cfg, "protectCelestialConduit")
   end
 
   -- Mistweaver settings
@@ -680,6 +797,24 @@ function M.install(runtime)
             { element = els.cb_show_expl,       label = "Show Explanations" },
           },
         })
+        t:combo_list({
+          label = "Healing Execution Engine",
+          elements = {
+            { element = els.combo_exec_mode,    label = "Execution Mode",    options = EXECUTION_MODE_LABELS },
+            { element = els.combo_exec_backend, label = "Execution Backend", options = EXECUTION_BACKEND_LABELS },
+          },
+        })
+        t:checkbox_grid({
+          label = "Execution Safety Controls",
+          columns = 2,
+          elements = {
+            { element = els.cb_exec_enabled,    label = "Enable Execution Engine" },
+            { element = els.cb_exec_paused,     label = "Pause Execution" },
+            { element = els.cb_exec_preempt,    label = "Emergency Preempt" },
+            { element = els.cb_exec_cancel_ch,  label = "Cancel Channel on Emergency" },
+            { element = els.cb_exec_protect_cc, label = "Protect Celestial Conduit" },
+          },
+        })
         t:custom_panel({
           render = function(rot, y0)
             return Panels.render_healing_overview(rot, y0, runtime)
@@ -761,9 +896,10 @@ function M.install(runtime)
       -- Tab 5: Drawing (Panel 13)
       astro:add_tab({ id = "drawing", label = "Drawing" }, function(t)
         t:combo_list({
-          label = "Colorblind Accessibility Preset",
+          label = "Visualization & Colorblind Presets",
           elements = {
-            { element = els.combo_draw_preset, label = "Color Preset", options = COLOR_PRESET_LABELS },
+            { element = els.combo_visual_preset, label = "Visual Preset", options = VISUAL_PRESET_LABELS },
+            { element = els.combo_draw_preset,   label = "Color Preset",  options = COLOR_PRESET_LABELS },
           },
         })
         t:slider_list({
@@ -771,6 +907,8 @@ function M.install(runtime)
           elements = {
             { element = els.sl_draw_opacity,   label = "Overlay Opacity", suffix = "%" },
             { element = els.sl_draw_scale,     label = "Overlay Scale", suffix = "%" },
+            { element = els.sl_draw_thickness, label = "Line Thickness (x100)", suffix = "%" },
+            { element = els.sl_draw_hz,        label = "Update Frequency", suffix = "Hz" },
             { element = els.sl_draw_max_prims, label = "Max Primitives / Frame" },
             { element = els.sl_ui_scale_pct,   label = "Window UI Scale", suffix = "%" },
           },
@@ -782,10 +920,18 @@ function M.install(runtime)
             { element = els.cb_draw_enabled,  label = "Enable Drawing" },
             { element = els.cb_draw_world,    label = "World Markers" },
             { element = els.cb_draw_screen,   label = "Screen Markers" },
-            { element = els.cb_draw_range,    label = "Range Indicators" },
+            { element = els.cb_draw_range,    label = "Healing Range Ring" },
+            { element = els.cb_draw_melee,    label = "Melee Range Ring" },
             { element = els.cb_draw_timeline, label = "30s Damage Timeline" },
+            { element = els.cb_draw_cd_tl,    label = "CD Plan Timeline" },
+            { element = els.cb_draw_mana_fc,  label = "Mana Forecast Bar" },
+            { element = els.cb_draw_hp_fc,    label = "Group HP Forecast Bar" },
             { element = els.cb_draw_group,    label = "Group Positions" },
             { element = els.cb_draw_hot,      label = "HoT Coverage Rings" },
+            { element = els.cb_draw_prot,     label = "Protection Indicators" },
+            { element = els.cb_draw_dispel,   label = "Dispel Markers" },
+            { element = els.cb_draw_ss,       label = "Stack / Spread Alerts" },
+            { element = els.cb_draw_dev,      label = "Developer Diagnostics" },
             { element = els.cb_draw_exp,      label = "Show Experimental (PTR)" },
             { element = els.cb_draw_low_conf, label = "Show Low Confidence" },
           },
@@ -843,6 +989,7 @@ function M.install(runtime)
           if astro then astro:on_menu_render() end
           els.native_tree:render("Sylvanas Healing Suite", function()
             if els.cb_enabled then els.cb_enabled:render("Enable Analysis") end
+            if els.cb_exec_paused then els.cb_exec_paused:render("Pause Execution") end
             if els.cb_draw_enabled then els.cb_draw_enabled:render("Enable Drawing") end
             if els.cb_ui_expanded then els.cb_ui_expanded:render("Expanded View") end
             if els.cb_s3_experimental then els.cb_s3_experimental:render("Season 3 PTR Mode") end

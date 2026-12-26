@@ -77,6 +77,8 @@ local function read_tel_cfg(cfg)
     sampleEveryTicks = clamp_int(src.sampleEveryTicks, 1, 10000, defaults.sampleEveryTicks),
     maxSnapshots = clamp_int(src.maxSnapshots, 1, 10000, defaults.maxSnapshots),
     maxRecommendations = clamp_int(src.maxRecommendations, 1, 10000, defaults.maxRecommendations),
+    maxExecutions = clamp_int(src.maxExecutions, 1, 10000, defaults.maxExecutions or 300),
+    maxEncounterHistory = clamp_int(src.maxEncounterHistory, 1, 500, defaults.maxEncounterHistory or 24),
     maxEvents = clamp_int(src.maxEvents, 1, 10000, defaults.maxEvents),
     maxCasts = clamp_int(src.maxCasts, 1, 10000, defaults.maxCasts),
     maxDeaths = clamp_int(src.maxDeaths, 1, 1000, defaults.maxDeaths),
@@ -239,6 +241,8 @@ function M.new(cfg, opts)
     -- Bounded ring buffers
     snapshots = Util.new_ring_buffer(tcfg.maxSnapshots),
     recommendations = Util.new_ring_buffer(tcfg.maxRecommendations),
+    executions = Util.new_ring_buffer(tcfg.maxExecutions),
+    encounter_history = Util.new_ring_buffer(tcfg.maxEncounterHistory),
     events = Util.new_ring_buffer(tcfg.maxEvents),
     casts = Util.new_ring_buffer(tcfg.maxCasts),
     deaths = Util.new_ring_buffer(tcfg.maxDeaths),
@@ -293,6 +297,10 @@ function M.new(cfg, opts)
     _draw_failures_total = 0,
     _snapshots_total = 0,
     _recommendations_total = 0,
+    _executions_total = 0,
+    _executions_dispatched = 0,
+    _executions_blocked = 0,
+    _encounter_history_total = 0,
 
     -- Bounded maps
     _prev_members = {},
@@ -709,6 +717,56 @@ function M.new(cfg, opts)
     return false
   end
 
+  function inst:record_execution(exec_res)
+    if not self._enabled or type(exec_res) ~= "table" then
+      return false
+    end
+    local ts = is_finite(exec_res.t) and exec_res.t or (self._last_t or 0)
+    local dispatched = (exec_res.dispatched == true)
+    local status = trunc_str(exec_res.status or "unknown", 32)
+    self._executions_total = self._executions_total + 1
+    if dispatched then
+      self._executions_dispatched = self._executions_dispatched + 1
+    elseif status == "blocked" or status == "failed" or status == "paused" then
+      self._executions_blocked = self._executions_blocked + 1
+    end
+    self.executions:push({
+      t = Util.round(ts, 3),
+      status = status,
+      mode = trunc_str(exec_res.mode or "manual", 24),
+      backend = trunc_str(exec_res.backend or "", 32),
+      reason_code = trunc_str(exec_res.reason_code or "", 64),
+      spell_id = clamp_int(exec_res.spell_id, 0, nil, 0),
+      target_key = trunc_str(exec_res.target_key or "", 80),
+      dispatched = dispatched,
+      paused = (exec_res.paused == true),
+      gate = trunc_str(exec_res.gate or "", 40),
+    })
+    return true
+  end
+
+  function inst:record_encounter_history(summary)
+    if not self._enabled or type(summary) ~= "table" then
+      return false
+    end
+    self._encounter_history_total = self._encounter_history_total + 1
+    self.encounter_history:push({
+      encounter_id = clamp_int(summary.encounter_id, 0, nil, 0),
+      encounter_name = trunc_str(summary.encounter_name or "", 80),
+      instance_name = trunc_str(summary.instance_name or "", 80),
+      started_at = is_finite(summary.started_at) and Util.round(summary.started_at, 2) or 0,
+      ended_at = is_finite(summary.ended_at) and Util.round(summary.ended_at, 2) or 0,
+      duration_sec = is_finite(summary.duration_sec) and Util.round(summary.duration_sec, 2) or 0,
+      peak_events = clamp_int(summary.peak_events, 0, nil, 0),
+      total_deduped = clamp_int(summary.total_deduped, 0, nil, 0),
+      total_rescheduled = clamp_int(summary.total_rescheduled, 0, nil, 0),
+      total_cancelled = clamp_int(summary.total_cancelled, 0, nil, 0),
+      total_gaps = clamp_int(summary.total_gaps, 0, nil, 0),
+      phases_seen = clamp_int(summary.phases_seen, 0, nil, 0),
+    })
+    return true
+  end
+
   --- Record one runtime tick snapshot. Immediately returns false with zero
   --- allocations when disabled or skipped by `sampleEveryTicks`.
   function inst:record(payload)
@@ -1067,6 +1125,8 @@ function M.new(cfg, opts)
       buffers = {
         snapshots = make_buf_stat(self.snapshots),
         recommendations = make_buf_stat(self.recommendations),
+        executions = make_buf_stat(self.executions),
+        encounter_history = make_buf_stat(self.encounter_history),
         events = make_buf_stat(self.events),
         casts = make_buf_stat(self.casts),
         deaths = make_buf_stat(self.deaths),
@@ -1078,6 +1138,8 @@ function M.new(cfg, opts)
       counts = {
         snapshots = self.snapshots:count(),
         recommendations = self.recommendations:count(),
+        executions = self.executions:count(),
+        encounter_history = self.encounter_history:count(),
         events = self.events:count(),
         casts = self.casts:count(),
         deaths = self.deaths:count(),
@@ -1085,6 +1147,10 @@ function M.new(cfg, opts)
         draw_failures = self.draw_failures:count(),
         total_snapshots = self._snapshots_total,
         total_recommendations = self._recommendations_total,
+        total_executions = self._executions_total,
+        total_executions_dispatched = self._executions_dispatched,
+        total_executions_blocked = self._executions_blocked,
+        total_encounter_history = self._encounter_history_total,
         total_events = self._events_total,
         total_casts = self._casts_total,
         total_deaths = self._deaths_total,
@@ -1165,6 +1231,10 @@ function M.new(cfg, opts)
       casts_total = self._casts_total,
       event_count = self.events:count(),
       events_total = self._events_total,
+      executions_total = self._executions_total,
+      executions_dispatched = self._executions_dispatched,
+      executions_blocked = self._executions_blocked,
+      encounter_history_count = self.encounter_history:count(),
       api_failure_count = self.api_failures:count(),
       api_failures_total = self._api_failures_total,
       draw_failure_count = self.draw_failures:count(),
@@ -1197,6 +1267,8 @@ function M.new(cfg, opts)
       diagnostics = self:diagnostic_summary(),
       snapshots = Util.json_array(self.snapshots:to_array()),
       recommendations = Util.json_array(self.recommendations:to_array()),
+      executions = Util.json_array(self.executions:to_array()),
+      encounter_history = Util.json_array(self.encounter_history:to_array()),
       events = Util.json_array(self.events:to_array()),
       casts = Util.json_array(self.casts:to_array()),
       deaths = Util.json_array(deaths_arr),
@@ -1289,6 +1361,8 @@ function M.new(cfg, opts)
       { "CD Utilization", fmt_pct(sum.cd_utilization_pct) },
       { "Deaths", tostring(sum.deaths_total) },
       { "API / Draw Failures", tostring(sum.api_failures_total) .. " / " .. tostring(sum.draw_failures_total) },
+      { "Exec Dispatched / Blocked", tostring(sum.executions_dispatched) .. " / " .. tostring(sum.executions_blocked) },
+      { "Encounter History", tostring(sum.encounter_history_count) },
     }
     for i = 1, #kpis do
       push(string.format('<div class="card"><div class="k">%s</div><div class="v">%s</div></div>',
@@ -1379,6 +1453,44 @@ function M.new(cfg, opts)
       push("</tbody></table>")
     end
 
+    -- Execution Decisions table
+    local exec_arr = self.executions:to_array()
+    push(string.format("<h2>Execution Decisions (%d recorded / %d total)</h2>", #exec_arr, self._executions_total))
+    if #exec_arr == 0 then
+      push('<p class="muted">No execution evaluations recorded.</p>')
+    else
+      push("<table><thead><tr><th>Time</th><th>Status</th><th>Mode</th><th>Backend</th><th>Spell</th><th>Target</th><th>Reason</th></tr></thead><tbody>")
+      for i = 1, #exec_arr do
+        local ex = exec_arr[i]
+        push(string.format(
+          "<tr><td>%.2fs</td><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td></tr>",
+          Util.safe_num(ex.t, 0), esc(ex.status), esc(ex.mode), esc(ex.backend),
+          clamp_int(ex.spell_id, 0, nil, 0), esc(ex.target_key), esc(ex.reason_code)
+        ))
+      end
+      push("</tbody></table>")
+    end
+
+    -- Encounter History table
+    local hist_arr = self.encounter_history:to_array()
+    push(string.format("<h2>Encounter History (%d)</h2>", #hist_arr))
+    if #hist_arr == 0 then
+      push('<p class="muted">No completed encounters archived.</p>')
+    else
+      push("<table><thead><tr><th>Encounter</th><th>Instance</th><th>Duration</th><th>Peak Ev</th><th>Dedup</th><th>Resched</th><th>Cancel</th><th>Gaps</th></tr></thead><tbody>")
+      for i = 1, #hist_arr do
+        local h = hist_arr[i]
+        push(string.format(
+          "<tr><td>%s</td><td>%s</td><td>%.1fs</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>",
+          esc(h.encounter_name), esc(h.instance_name), Util.safe_num(h.duration_sec, 0),
+          clamp_int(h.peak_events, 0, nil, 0), clamp_int(h.total_deduped, 0, nil, 0),
+          clamp_int(h.total_rescheduled, 0, nil, 0), clamp_int(h.total_cancelled, 0, nil, 0),
+          clamp_int(h.total_gaps, 0, nil, 0)
+        ))
+      end
+      push("</tbody></table>")
+    end
+
     -- Recommendations timeline
     local recs = self.recommendations:to_array()
     push(string.format("<h2>Recommendations Timeline (%d)</h2>", #recs))
@@ -1414,6 +1526,8 @@ function M.new(cfg, opts)
   function inst:reset()
     self.snapshots:clear()
     self.recommendations:clear()
+    self.executions:clear()
+    self.encounter_history:clear()
     self.events:clear()
     self.casts:clear()
     self.deaths:clear()
@@ -1466,6 +1580,10 @@ function M.new(cfg, opts)
     self._draw_failures_total = 0
     self._snapshots_total = 0
     self._recommendations_total = 0
+    self._executions_total = 0
+    self._executions_dispatched = 0
+    self._executions_blocked = 0
+    self._encounter_history_total = 0
 
     clear_table(self._prev_members)
     self._prev_member_count = 0

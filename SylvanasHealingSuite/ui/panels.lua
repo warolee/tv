@@ -35,8 +35,10 @@ end
 
 local vec2      = safe_require("common/geometry/vector_2")
 local enums     = safe_require("common/enums")
-local color_mod = safe_require("common/color")
-local Palette   = safe_require("drawing/palette")
+local color_mod    = safe_require("common/color")
+local Palette      = safe_require("drawing/palette")
+local Geom         = safe_require("drawing/geometry")
+local ExecutionAPI = safe_require("execution/execution_api")
 
 local function V2(x, y)
   if vec2 and type(vec2.new) == "function" then
@@ -611,8 +613,11 @@ function M.render_healing_overview(rot, y0, runtime)
   local expanded = is_expanded(cfg)
   local s_badge, is_s3 = season_badge(cfg, spec_diag)
 
+  local exec_cfg = (type(cfg.execution) == "table") and cfg.execution or {}
+  local is_manual_only = (exec_cfg.enabled ~= true) or (exec_cfg.mode == "manual")
+  local badge_txt = is_manual_only and "MANUAL CONTROL ONLY" or ("EXEC: " .. string.upper(tostring(exec_cfg.mode or "manual")))
   y = section_header(rot, pal, x, y, w, "1. Healing Overview",
-    "MANUAL CONTROL ONLY", pal.jade_soft)
+    badge_txt, is_manual_only and pal.jade_soft or pal.warn_text)
 
   if runtime_error then
     y = banner(rot, x, y, w, pal.err_bg, pal.err_border, pal.err_text,
@@ -650,6 +655,27 @@ function M.render_healing_overview(rot, y0, runtime)
   y = line(rot, x, y, status_col, string.format(
     "Status: %s | Profile: %s | Season: %s | View: %s",
     status_txt, profile_label(cfg), s_badge, expanded and "Expanded" or "Compact"))
+
+  -- Execution Engine summary line
+  local last_exec = (type(runtime) == "table" and type(runtime.last_execution) == "table") and runtime.last_execution or nil
+  local exec_diag = nil
+  if type(runtime) == "table" and type(runtime.execution_engine) == "table"
+      and type(runtime.execution_engine.get_diagnostics) == "function" then
+    local ok_ed, ed = pcall(runtime.execution_engine.get_diagnostics, runtime.execution_engine)
+    if ok_ed and type(ed) == "table" then
+      exec_diag = ed
+    end
+  end
+  local ex_mode = tostring(exec_cfg.mode or "manual")
+  local ex_backend = tostring((last_exec and last_exec.backend) or exec_cfg.backend or "auto")
+  local ex_status = tostring((last_exec and last_exec.status) or (exec_cfg.enabled and "idle" or "disabled"))
+  local ex_paused = (exec_cfg.paused == true) or (exec_diag and exec_diag.paused == true)
+  local ex_reason = tostring((last_exec and last_exec.reason_code) or "-")
+  local ex_disp = exec_diag and Util.safe_num(exec_diag.dispatched, 0) or 0
+  local ex_blk = exec_diag and Util.safe_num(exec_diag.blocked, 0) or 0
+  y = line(rot, x, y, ex_paused and pal.warn_text or pal.text_secondary, string.format(
+    "Exec: %s/%s | status=%s | paused=%s | last=%s (disp:%d blk:%d)",
+    ex_mode, ex_backend, ex_status, tostring(ex_paused == true), ex_reason, ex_disp, ex_blk))
 
   if runtime_error or suite_disabled then
     local code = runtime_error and "RUNTIME_ERROR" or "SUITE_DISABLED"
@@ -1184,6 +1210,35 @@ function M.render_encounter_info(rot, y0, runtime)
     y = line(rot, x, y, pal.text_disabled, "Encounter state unavailable | Tier Set: " .. tostring(ts_label))
   end
 
+  -- Encounter Intelligence summary
+  local ei = (type(analysis.encounter_intel) == "table") and analysis.encounter_intel
+    or ((enc and type(enc.intel) == "table") and enc.intel or nil)
+  if ei ~= nil then
+    local plan = (type(ei.cooldown_plan) == "table") and ei.cooldown_plan or {}
+    local n_ramp, n_assign, n_gap, n_ovlp = 0, 0, 0, 0
+    for i = 1, #plan do
+      local s = plan[i]
+      if type(s) == "table" then
+        if s.status == "pre_ramp" then n_ramp = n_ramp + 1
+        elseif s.status == "assigned" then n_assign = n_assign + 1
+        elseif s.status == "gap_warning" then n_gap = n_gap + 1 end
+        if s.overlap_warning == true then n_ovlp = n_ovlp + 1 end
+      end
+    end
+    local boss_n = type(ei.boss_mechanics) == "table" and #ei.boss_mechanics or 0
+    local trash_n = type(ei.trash_mechanics) == "table" and #ei.trash_mechanics or 0
+    y = y + 2
+    y = line(rot, x, y, pal.jade_soft, string.format(
+      "Intel: Boss=%d Trash=%d | Dedup=%d (tot:%d) | Resched=%d Cancel=%d | History=%d",
+      boss_n, trash_n,
+      Util.safe_num(ei.deduped_count, 0), Util.safe_num(ei.total_deduped, 0),
+      Util.safe_num(ei.total_rescheduled, 0), Util.safe_num(ei.total_cancelled, 0),
+      Util.safe_num(ei.history_count, 0)))
+    y = line(rot, x + 6, y, (n_gap > 0 or n_ovlp > 0) and pal.warn_text or pal.text_secondary, string.format(
+      "CD Plan: pre_ramp=%d assigned=%d gap_warning=%d overlap=%d",
+      n_ramp, n_assign, n_gap, n_ovlp))
+  end
+
   -- Dangerous dispels
   local dq = (health and type(health.dispel_queue) == "table") and health.dispel_queue or {}
   y = y + 2
@@ -1410,6 +1465,17 @@ function M.render_api_diagnostics(rot, y0, runtime)
     local u = unavail[i]
     local tag = (u.disabled_reason ~= nil) and (" [" .. tostring(u.disabled_reason) .. "]") or ""
     y = line(rot, x + 6, y, pal.text_disabled, "- " .. tostring(u.key) .. tag)
+  end
+
+  if ExecutionAPI and type(ExecutionAPI.summary_counts) == "function" then
+    local ec = ExecutionAPI.summary_counts()
+    y = y + 4
+    y = line(rot, x, y, pal.jade_soft, string.format("Execution API Catalog (%d entries, verified_live=%d):",
+      ec.total or 0, ec.verified_live or 0))
+    y = line(rot, x + 6, y, pal.text_secondary, string.format(
+      "Doc: %d | Ver.Offline: %d | Opt: %d | Inf: %d | Unavail: %d | Pending: %d",
+      ec.documented or 0, ec.verified_offline or 0, ec.optional or 0,
+      ec.inferred or 0, ec.unavailable or 0, ec.pending_live_validation or 0))
   end
 
   return y + 8
@@ -1654,31 +1720,54 @@ function M.render_drawing_summary(rot, y0, runtime)
   local cfg = (type(runtime) == "table" and type(runtime.config) == "table") and runtime.config or {}
   local dcfg = (type(cfg.drawing) == "table") and cfg.drawing or {}
   local preset_name = tostring(dcfg.preset or "default")
+  local visual_preset = tostring(dcfg.visualPreset or "custom")
   local opacity = Util.clamp(Util.safe_num(dcfg.opacity, 0.85), 0, 1)
+  local thickness = Util.safe_num(dcfg.thickness, 1.5)
+  local hz = math.floor(Util.safe_num(dcfg.updateFrequencyHz, 30))
 
   y = section_header(rot, pal, x, y, w, "13. Encounter Drawing Summary",
     (dcfg.enabled ~= false) and "ENABLED" or "DISABLED",
     (dcfg.enabled ~= false) and pal.ok_text or pal.warn_text)
 
   y = line(rot, x, y, pal.text_primary, string.format(
-    "Preset: %s | Opacity: %.0f%% | Scale: %.2fx | Cap: %d prims/frame",
-    preset_name, opacity * 100, Util.safe_num(dcfg.scale, 1.0),
-    math.floor(Util.safe_num(dcfg.maxPrimitivesPerFrame, 128))))
+    "Palette: %s | Visual Preset: %s | Opacity: %.0f%% | Scale: %.2fx | Thick: %.2f | %dHz | Cap: %d",
+    preset_name, visual_preset, opacity * 100, Util.safe_num(dcfg.scale, 1.0),
+    thickness, hz, math.floor(Util.safe_num(dcfg.maxPrimitivesPerFrame, 128))))
 
   y = line(rot, x, y, pal.text_secondary, string.format(
-    "Layers: World=%s Screen=%s Range=%s Timeline=%s Group=%s HoTs=%s Exp=%s LowConf=%s",
+    "Layers: World=%s Screen=%s Range=%s Melee=%s TL=%s CD=%s Mana=%s HP=%s Grp=%s HoT=%s Prot=%s Disp=%s SS=%s Dev=%s",
     (dcfg.showWorldMarkers ~= false) and "on" or "off",
     (dcfg.showScreenMarkers ~= false) and "on" or "off",
     (dcfg.showRangeIndicators ~= false) and "on" or "off",
+    (dcfg.showMeleeRange ~= false) and "on" or "off",
     (dcfg.showTimeline ~= false) and "on" or "off",
+    (dcfg.showCooldownTimeline == true) and "on" or "off",
+    (dcfg.showManaForecast == true) and "on" or "off",
+    (dcfg.showHealthForecast == true) and "on" or "off",
     (dcfg.showGroupPositions == true) and "on" or "off",
     (dcfg.showHotCoverage ~= false) and "on" or "off",
-    (dcfg.showExperimental == true) and "on" or "off",
-    (dcfg.showLowConfidence == true) and "on" or "off"))
+    (dcfg.showProtectionIndicators ~= false) and "on" or "off",
+    (dcfg.showDispelMarkers ~= false) and "on" or "off",
+    (dcfg.showStackSpread ~= false) and "on" or "off",
+    (dcfg.showDeveloperOverlay == true) and "on" or "off"))
+
+  -- Display-list & trig-cache stats
+  local de = (type(runtime) == "table") and runtime.draw_engine or nil
+  local dstats = (de and type(de.stats) == "table") and de.stats or {}
+  local tc = (Geom and type(Geom.trig_cache_stats) == "function") and Geom.trig_cache_stats() or nil
+  y = line(rot, x, y, pal.cyan_text, string.format(
+    "Display List: size=%d rebuilt=%d replayed=%d | Trig Cache: %d/%d (hits:%d miss:%d)",
+    Util.safe_num(dstats.display_list_size, 0),
+    Util.safe_num(dstats.rebuilt_frames, 0),
+    Util.safe_num(dstats.replayed_frames, 0),
+    tc and Util.safe_num(tc.entries, 0) or 0,
+    tc and Util.safe_num(tc.max_entries, 16) or 16,
+    tc and Util.safe_num(tc.hits, 0) or 0,
+    tc and Util.safe_num(tc.misses, 0) or 0))
 
   -- Semantic color swatch preview
-  local roles = { "danger", "warning", "info", "soak", "spread", "stack", "dispel", "hot_covered", "hot_expiring", "hot_missing", "experimental" }
-  local resolved = (Palette and type(Palette.resolve) == "function") and Palette.resolve(preset_name, opacity) or nil
+  local roles = { "danger", "warning", "info", "soak", "spread", "stack", "dispel", "hot_covered", "hot_expiring", "hot_missing", "protection", "experimental" }
+  local resolved = (Palette and type(Palette.resolve) == "function") and Palette.resolve(preset_name, opacity, dcfg.colorOverrides) or nil
   if resolved then
     y = y + 2
     y = line(rot, x, y, pal.jade_soft, "Active Preset Swatches:")
@@ -1695,7 +1784,6 @@ function M.render_drawing_summary(rot, y0, runtime)
   end
 
   -- Recent draw errors
-  local de = (type(runtime) == "table") and runtime.draw_engine or nil
   local errs = {}
   if de and type(de.get_recent_errors) == "function" then
     local ok_e, res_e = pcall(de.get_recent_errors, de)

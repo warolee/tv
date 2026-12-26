@@ -226,6 +226,22 @@ function M.render(runtime)
   end
   local h = 84 + (extra_lines * 16)
 
+  local exec_cfg = type(cfg.execution) == "table" and cfg.execution or {}
+  local last_exec = type(runtime.last_execution) == "table" and runtime.last_execution or nil
+  local exec_tag = "MANUAL"
+  if exec_cfg.enabled == true and exec_cfg.mode == "simulated" then
+    exec_tag = "SIM"
+  elseif exec_cfg.enabled == true and exec_cfg.mode == "live" then
+    exec_tag = "LIVE"
+  end
+  local is_paused = (exec_cfg.paused == true) or (last_exec ~= nil and last_exec.paused == true)
+  local is_ovr = (last_exec ~= nil and last_exec.reason_code == "MANUAL_OVERRIDE_ACTIVE")
+  if is_paused then
+    exec_tag = exec_tag .. "|PAUSED"
+  elseif is_ovr then
+    exec_tag = exec_tag .. "|OVR"
+  end
+
   local ok_draw = pcall(function()
     local pos = vec2.new(x, y)
     core.graphics.rect_2d_filled(pos, w, h, bg, 6)
@@ -235,7 +251,7 @@ function M.render(runtime)
 
     if runtime_error then
       core.graphics.text_2d(
-        string.format("SylvanasHeal [%s | %s | MANUAL] ERR", profile_tag, season_tag),
+        string.format("SylvanasHeal [%s | %s | %s] ERR", profile_tag, season_tag, exec_tag),
         vec2.new(x + 10, y + 7), 12, err_c, false)
       core.graphics.text_2d("Advisory: NONE (RUNTIME_ERROR)", vec2.new(x + 10, y + 26), 14, err_c, false)
       core.graphics.text_2d(truncate(runtime_err_msg or "Evaluation tick failed", 54), vec2.new(x + 10, y + 46), 11, text_c, false)
@@ -245,7 +261,7 @@ function M.render(runtime)
 
     if suite_disabled then
       core.graphics.text_2d(
-        string.format("SylvanasHeal [%s | %s | MANUAL] OFF", profile_tag, season_tag),
+        string.format("SylvanasHeal [%s | %s | %s] OFF", profile_tag, season_tag, exec_tag),
         vec2.new(x + 10, y + 7), 12, amber_c, false)
       core.graphics.text_2d("Advisory: NONE (SUITE_DISABLED)", vec2.new(x + 10, y + 26), 14, amber_c, false)
       core.graphics.text_2d("Analysis disabled — re-enable in settings", vec2.new(x + 10, y + 46), 11, sub_c, false)
@@ -254,7 +270,7 @@ function M.render(runtime)
     end
 
     local hdr_col = (season_tag == "S3-PTR") and ptr_c or jade_c
-    local header = string.format("SylvanasHeal [%s | %s | MANUAL]", profile_tag, season_tag)
+    local header = string.format("SylvanasHeal [%s | %s | %s]", profile_tag, season_tag, exec_tag)
     core.graphics.text_2d(header, vec2.new(x + 10, y + 7), 12, hdr_col, false)
 
     local cy = y + 26

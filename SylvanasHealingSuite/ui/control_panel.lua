@@ -130,6 +130,23 @@ function M.build_items(runtime, menu_els, cp_helper)
     )
   end
 
+  if menu_els.cb_exec_paused then
+    local ex_cfg = type(cfg.execution) == "table" and cfg.execution or {}
+    local is_paused = (ex_cfg.paused == true)
+    if runtime.execution_engine and type(runtime.execution_engine.is_paused) == "function" then
+      local ok_p, pv = pcall(runtime.execution_engine.is_paused, runtime.execution_engine)
+      if ok_p and type(pv) == "boolean" then
+        is_paused = pv
+      end
+    end
+    cp_helper:insert_toggle_(
+      out,
+      string.format("[SylvanasHeal] Pause Execution (%s)", is_paused and "PAUSED" or "ACTIVE"),
+      menu_els.cb_exec_paused,
+      false
+    )
+  end
+
   return out
 end
 

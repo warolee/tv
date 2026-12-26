@@ -780,4 +780,284 @@ function M.traces_equal(a, b, opts)
   return diff_values(a, b, "trace", tol, {}, {})
 end
 
+--- Replay recorded snapshots through Mistweaver + 8 engines + EncounterIntelligence
+--- + ExecutionEngine (default mode = "simulated", enabled = true).
+--- Returns `(trace, err)` where each entry includes canonical pure-data
+--- `execution` and `encounter_intel` fields compared by `traces_equal()`.
+function M.replay_with_execution(records, opts)
+  if type(records) ~= "table" then
+    return nil, "records must be a table array"
+  end
+  opts = (type(opts) == "table") and opts or {}
+
+  local SpecRegistry = require("core/spec_registry")
+  local Specs = require("specs/init")
+  local CombatState = require("engine/combat_state")
+  local GroupState = require("engine/group_state")
+  local EncounterState = require("engine/encounter_state")
+  local EncounterIntel = require("engine/encounter_intelligence")
+  local HealthAnalysis = require("engine/health_analysis")
+  local ManaModel = require("engine/mana_model")
+  local CooldownAnalysis = require("engine/cooldown_analysis")
+  local PredictionEngine = require("engine/prediction_engine")
+  local RecommendationEngine = require("engine/recommendation_engine")
+  local ExecutionEngine = require("execution/execution_engine")
+  local S2Encounters = require("data/encounters_midnight_s2")
+  local S3Encounters = require("data/encounters_midnight_s3_ptr")
+
+  local base_cfg = Config.default_config()
+  base_cfg.execution.enabled = (opts.execution_enabled ~= false)
+  base_cfg.execution.mode = (type(opts.mode) == "string") and opts.mode or "simulated"
+  base_cfg.execution.backend = (type(opts.backend) == "string") and opts.backend or "simulated"
+  if type(opts.cfg) == "table" then
+    Config.validate_and_merge(base_cfg, opts.cfg)
+  end
+
+  local adapter = make_replay_adapter()
+  local registry = SpecRegistry.new()
+  Specs.register_all(registry, adapter)
+
+  local combat_state = CombatState.new(adapter)
+  local group_state = GroupState.new(adapter)
+  local encounter_state = EncounterState.new(adapter)
+  local encounter_intel = EncounterIntel.new()
+  local health_analysis = HealthAnalysis.new()
+  local mana_model = ManaModel.new()
+  local cooldown_analysis = CooldownAnalysis.new()
+  local prediction_engine = PredictionEngine.new()
+  local rec_engine = RecommendationEngine.new()
+  local exec_engine = ExecutionEngine.new()
+
+  local prev_in_combat = false
+  local prev_s3 = nil
+  local function sync_encounters(cfg)
+    local s3 = Config.is_season3_active(cfg)
+    if s3 ~= prev_s3 then
+      prev_s3 = s3
+      if type(encounter_state.clear_encounters) == "function" then
+        encounter_state:clear_encounters()
+      end
+      local r2 = S2Encounters.encounters or S2Encounters
+      for i = 1, #r2 do encounter_state:register_encounter(r2[i]) end
+      if s3 then
+        local r3 = S3Encounters.encounters or S3Encounters
+        for i = 1, #r3 do encounter_state:register_encounter(r3[i]) end
+      end
+    end
+  end
+  sync_encounters(base_cfg)
+
+  local trace = {}
+  for i = 1, #records do
+    local snap = Util.deep_copy(records[i])
+    if type(snap) ~= "table" then
+      return nil, string.format("replay_with_execution step %d: snapshot must be a table", i)
+    end
+    local t_val = is_finite(snap.t) and snap.t or i
+    adapter:set_time(t_val)
+    local cfg = Util.deep_copy(base_cfg)
+    if type(snap.cfg) == "table" then
+      Config.validate_and_merge(cfg, snap.cfg)
+    end
+    local sm = snap.season_mode or snap.seasonMode
+    if sm == "season2_live" or sm == "season3_ptr" then
+      cfg.seasonMode = sm
+      cfg.season3Experimental = (sm == "season3_ptr")
+    end
+    local prof = snap.active_profile or snap.activeProfile
+    if prof == "mythic_plus" or prof == "raid" then
+      cfg.activeProfile = prof
+    end
+    sync_encounters(cfg)
+
+    local in_combat = (snap.in_combat == true)
+    local p_spec = (type(snap.player) == "table") and snap.player or {}
+    local p_opts = Util.shallow_copy(p_spec)
+    p_opts.name = p_opts.name or "SelfMistweaver"
+    p_opts.role = p_opts.role or "healer"
+    p_opts.class_id = p_opts.class_id or 10
+    p_opts.spec_id = p_opts.spec_id or 2
+    p_opts.in_combat = in_combat
+    p_opts.hostile = false
+    p_opts.friendly = true
+    p_opts.party_member = true
+    local player_unit = make_replay_unit(p_opts)
+    adapter:set_player(player_unit)
+
+    local objs = {}
+    local raw_members = snap.members or snap.roster
+    if type(raw_members) == "table" and #raw_members > 0 then
+      local found_self = false
+      for mi = 1, #raw_members do
+        local ms = raw_members[mi]
+        if type(ms) == "table" then
+          local uo = Util.shallow_copy(ms)
+          uo.in_combat = (uo.in_combat ~= nil) and (uo.in_combat == true) or in_combat
+          uo.hostile = false
+          uo.friendly = true
+          uo.party_member = true
+          if uo.is_self == true or (not found_self and uo.name == p_opts.name) then
+            found_self = true
+            uo.class_id = uo.class_id or p_opts.class_id
+            uo.spec_id = uo.spec_id or p_opts.spec_id
+            player_unit = make_replay_unit(uo)
+            adapter:set_player(player_unit)
+            objs[#objs + 1] = player_unit
+          else
+            uo.name = uo.name or ("Ally" .. tostring(mi))
+            uo.role = uo.role or "dps"
+            objs[#objs + 1] = make_replay_unit(uo)
+          end
+        end
+      end
+      if not found_self then
+        objs[#objs + 1] = player_unit
+      end
+    else
+      objs[#objs + 1] = player_unit
+    end
+    local enemies = {}
+    if type(snap.enemies) == "table" then
+      for ei = 1, #snap.enemies do
+        local es = snap.enemies[ei]
+        if type(es) == "table" then
+          local eo = Util.shallow_copy(es)
+          eo.name = eo.name or ("Enemy" .. tostring(ei))
+          eo.hostile = true
+          eo.friendly = false
+          eo.party_member = false
+          eo.in_combat = (eo.in_combat ~= nil) and (eo.in_combat == true) or in_combat
+          local eu = make_replay_unit(eo)
+          enemies[#enemies + 1] = eu
+          objs[#objs + 1] = eu
+        end
+      end
+    end
+    adapter:set_objects(objs)
+
+    if type(snap.learned) == "table" then
+      adapter:set_learned(normalize_learned_map(snap.learned))
+    end
+    if type(snap.cooldowns) == "table" then
+      adapter._cooldowns = {}
+      for sid, rem in pairs(snap.cooldowns) do
+        local nsid = tonumber(sid)
+        if nsid and is_finite(rem) then adapter:set_cooldown(nsid, rem) end
+      end
+    end
+    if type(snap.charges) == "table" then
+      adapter._charges = {}
+      for sid, ch in pairs(snap.charges) do
+        local nsid = tonumber(sid)
+        if nsid and type(ch) == "table" then
+          adapter:set_charges(nsid, Util.safe_num(ch[1], 0), Util.safe_num(ch[2], 1))
+        end
+      end
+    end
+    if type(snap.equipped_items) == "table" then
+      adapter:set_equipped_item_ids(snap.equipped_items)
+    end
+    if type(snap.incoming) == "table" then
+      adapter:set_incoming(snap.incoming.total or 0, snap.incoming.phys or 0, snap.incoming.mag or 0)
+    else
+      adapter:set_incoming(0, 0, 0)
+    end
+    if type(snap.instance) == "table" then
+      adapter:set_instance_context(snap.instance)
+    end
+    if type(snap.timers) == "table" then
+      for ti = 1, #snap.timers do
+        local tm = snap.timers[ti]
+        if type(tm) == "table" then
+          encounter_state:on_timer_start(tm.source or "BigWigs", tm.id or ti, tm.spell_id or 0, tm.duration or tm.duration_sec or 0, tm.text or tm.name or "")
+        end
+      end
+    end
+    if snap.pause == true then
+      exec_engine:pause("replay_pause")
+    elseif snap.pause == false then
+      exec_engine:resume()
+    end
+    if type(snap.legit_cast_spell_id) == "number" and snap.legit_cast_spell_id > 0 then
+      exec_engine:on_legit_spell_cast(snap.legit_cast_spell_id, t_val, cfg)
+    end
+
+    local cs = combat_state:capture(cfg, adapter, enemies)
+    if cs.in_combat ~= prev_in_combat then
+      local was = prev_in_combat
+      prev_in_combat = (cs.in_combat == true)
+      mana_model:on_combat_change(prev_in_combat, t_val)
+      health_analysis:on_combat_change(prev_in_combat, t_val)
+      cooldown_analysis:on_combat_change(prev_in_combat, t_val)
+      if was and not prev_in_combat and type(encounter_state.on_encounter_end) == "function" then
+        encounter_state:on_encounter_end()
+      end
+    end
+
+    local active_spec = registry:resolve(cs.class_id, cs.spec_id)
+    local roster = group_state:scan(cfg, active_spec, adapter, cs)
+    local enc = encounter_state:update(cfg, adapter, cs.pos, enemies)
+    local health = health_analysis:analyze(roster, cs, enc, cfg)
+    local mana = mana_model:update(cs, cfg, active_spec, adapter, snap.expected_remaining_sec)
+    local cds = cooldown_analysis:evaluate(cs, enc, active_spec, cfg, adapter)
+    local ei = encounter_intel:process(enc, cds, roster, cs, cfg, t_val)
+    if type(ei) == "table" and type(enc) == "table" then
+      enc.cooldown_plan = ei.cooldown_plan
+      enc.cooldown_gaps_count = ei.cooldown_gaps_count
+      enc.pre_ramp_active = ei.pre_ramp_active
+      enc.deduped_count = ei.deduped_count
+      enc.intel = ei
+    end
+    local pred = prediction_engine:predict(roster, health, mana, enc, cfg)
+
+    local spec_ctx = {
+      adapter = adapter, combat_state = combat_state, combat = cs,
+      roster = roster, group_state = group_state, encounter = enc,
+      health = health, mana = mana, cooldowns = cds, prediction = pred,
+      cfg = cfg, now = t_val,
+    }
+    local spec_diag = nil
+    if active_spec and type(active_spec.analyze) == "function" then
+      local ok_a, res_a = pcall(active_spec.analyze, spec_ctx)
+      if ok_a and type(res_a) == "table" then spec_diag = res_a end
+    end
+    spec_ctx.spec_diag = spec_diag
+
+    local rec = rec_engine:synthesize({
+      adapter = adapter, combat = cs, combat_state = combat_state,
+      group = roster, roster = roster, encounter = enc,
+      health = health, mana = mana, cooldowns = cds, prediction = pred,
+      spec_diag = spec_diag, active_spec = active_spec, cfg = cfg, now = t_val,
+    })
+    if rec.generated_at == nil then rec.generated_at = t_val end
+
+    local bundle = {
+      combat = cs, roster = roster, encounter = enc, encounter_intel = ei,
+      health = health, mana = mana, cooldowns = cds, prediction = pred,
+      spec_diag = spec_diag, rec = rec, active_spec = active_spec, now = t_val,
+    }
+    local exec_res = exec_engine:evaluate_and_execute(rec, bundle, cfg, adapter, t_val)
+    local entry = M.build_trace_entry(i, t_val, {
+      rec = rec, health = health, mana = mana, spec_diag = spec_diag, season_mode = cfg.seasonMode,
+    })
+    entry.execution = {
+      status = tostring(exec_res and exec_res.status or "unknown"),
+      reason_code = tostring(exec_res and exec_res.reason_code or ""),
+      backend = tostring(exec_res and exec_res.backend or ""),
+      spell_id = math.floor(Util.safe_num(exec_res and exec_res.spell_id, 0)),
+      target_key = tostring(exec_res and exec_res.target_key or ""),
+      dispatched = (exec_res ~= nil and exec_res.dispatched == true),
+      paused = (exec_res ~= nil and exec_res.paused == true),
+    }
+    entry.encounter_intel = {
+      event_count = math.floor(Util.safe_num(ei and ei.event_count, 0)),
+      deduped_count = math.floor(Util.safe_num(ei and ei.deduped_count, 0)),
+      cooldown_gaps_count = math.floor(Util.safe_num(ei and ei.cooldown_gaps_count, 0)),
+      pre_ramp_active = (ei ~= nil and ei.pre_ramp_active == true),
+    }
+    trace[i] = entry
+  end
+  return trace, nil
+end
+
 return M
