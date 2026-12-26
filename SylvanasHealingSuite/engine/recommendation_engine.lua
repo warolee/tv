@@ -524,6 +524,7 @@ function M.new()
             season_mode = raw.season_mode,
             season3_active = raw.season3_active,
             warnings = raw.warnings,
+            execution_meta = raw.execution_meta,
             spec_alternatives_rejected = raw.alternatives_rejected,
           }
         else
@@ -553,6 +554,7 @@ function M.new()
           reason = "Best target " .. tname .. " is out of range" .. dist_txt .. ".",
           score = best_oor_cand.score,
         }, prediction, encounter_overrides, rejected, start_us, adapter)
+        rec.generated_at = c.now
         self._last_rec = rec
         return rec
       end
@@ -565,6 +567,7 @@ function M.new()
         reason_code = "NO_VALID_TARGET",
         reason = "All candidate recommendations were filtered out (dead, disconnected, or missing target).",
       }, prediction, encounter_overrides, rejected, start_us, adapter)
+      rec.generated_at = c.now
       self._last_rec = rec
       return rec
     end
@@ -624,6 +627,8 @@ function M.new()
       season_mode = top.season_mode,
       season3_active = top.season3_active,
       warnings = top.warnings,
+      execution_meta = top.execution_meta,
+      generated_at = c.now,
       alternatives_rejected = rejected,
       encounter_overrides = encounter_overrides,
       horizon_impact = build_horizon_impact(prediction),

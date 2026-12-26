@@ -23,6 +23,7 @@ local Specs              = require("specs/init")
 local CombatState        = require("engine/combat_state")
 local GroupState         = require("engine/group_state")
 local EncounterState     = require("engine/encounter_state")
+local EncounterIntel     = require("engine/encounter_intelligence")
 local HealthAnalysis     = require("engine/health_analysis")
 local ManaModel          = require("engine/mana_model")
 local CooldownAnalysis   = require("engine/cooldown_analysis")
@@ -147,6 +148,7 @@ function M.new(adapter, opts)
   local combat_state = CombatState.new(adapter)
   local group_state = GroupState.new(adapter)
   local encounter_state = EncounterState.new(adapter)
+  local encounter_intel = EncounterIntel.new()
   local health_analysis = HealthAnalysis.new()
   local mana_model = ManaModel.new()
   local cooldown_analysis = CooldownAnalysis.new()
@@ -174,6 +176,7 @@ function M.new(adapter, opts)
     combat_state = combat_state,
     group_state = group_state,
     encounter_state = encounter_state,
+    encounter_intel = encounter_intel,
     health_analysis = health_analysis,
     mana_model = mana_model,
     cooldown_analysis = cooldown_analysis,
@@ -416,6 +419,13 @@ function M.new(adapter, opts)
     end
     if (self._last_instance_id ~= nil and cur_inst_id ~= nil and cur_inst_id ~= self._last_instance_id)
         or (self._last_map_id ~= nil and cur_map_id ~= nil and cur_map_id ~= self._last_map_id) then
+      if self.encounter_intel and type(self.encounter_intel.on_encounter_end) == "function" then
+        self.encounter_intel:on_encounter_end(now, "zone_change")
+        if self.telemetry and self.telemetry.record_encounter_history then
+          local sum = self.encounter_intel:post_combat_summary()
+          if sum then pcall(self.telemetry.record_encounter_history, self.telemetry, sum) end
+        end
+      end
       if self.encounter_state and type(self.encounter_state.on_encounter_end) == "function" then
         self.encounter_state:on_encounter_end()
       end
@@ -433,6 +443,13 @@ function M.new(adapter, opts)
       self.health_analysis:on_combat_change(self._prev_in_combat, now)
       self.cooldown_analysis:on_combat_change(self._prev_in_combat, now)
       if was_in_combat and not self._prev_in_combat then
+        if self.encounter_intel and type(self.encounter_intel.on_encounter_end) == "function" then
+          self.encounter_intel:on_encounter_end(now, "combat_end")
+          if self.telemetry and self.telemetry.record_encounter_history then
+            local sum = self.encounter_intel:post_combat_summary()
+            if sum then pcall(self.telemetry.record_encounter_history, self.telemetry, sum) end
+          end
+        end
         if self.encounter_state and type(self.encounter_state.on_encounter_end) == "function" then
           self.encounter_state:on_encounter_end()
         end
@@ -448,6 +465,20 @@ function M.new(adapter, opts)
     local expected_rem = (type(encounter) == "table" and encounter.estimated_remaining_sec) or nil
     local mana = self.mana_model:update(combat, cfg, active_spec, self.adapter, expected_rem)
     local cooldowns = self.cooldown_analysis:evaluate(combat, encounter, active_spec, cfg, self.adapter)
+    local encounter_intel = nil
+    if self.encounter_intel and type(self.encounter_intel.process) == "function" then
+      local ok_ei, ei = pcall(self.encounter_intel.process, self.encounter_intel, encounter, cooldowns, roster, combat, cfg, now)
+      if ok_ei and type(ei) == "table" then
+        encounter_intel = ei
+        if type(encounter) == "table" then
+          encounter.cooldown_plan = ei.cooldown_plan
+          encounter.cooldown_gaps_count = ei.cooldown_gaps_count
+          encounter.pre_ramp_active = ei.pre_ramp_active
+          encounter.deduped_count = ei.deduped_count
+          encounter.intel = ei
+        end
+      end
+    end
     local prediction = self.prediction_engine:predict(roster, health, mana, encounter, cfg)
 
     local spec_ctx = self._spec_ctx
@@ -514,6 +545,7 @@ function M.new(adapter, opts)
     bundle.combat = combat
     bundle.roster = roster
     bundle.encounter = encounter
+    bundle.encounter_intel = encounter_intel
     bundle.health = health
     bundle.mana = mana
     bundle.cooldowns = cooldowns
@@ -664,6 +696,7 @@ function M.new(adapter, opts)
     draw_ctx.encounter_id = a and a.encounter and a.encounter.encounter_id or nil
     draw_ctx.instance_name = a and a.encounter and a.encounter.instance_name or nil
     draw_ctx.encounter = a and a.encounter or nil
+    draw_ctx.encounter_intel = a and a.encounter_intel or nil
     draw_ctx.cooldowns = a and a.cooldowns or nil
     draw_ctx.mana = a and a.mana or nil
     draw_ctx.health = a and a.health or nil
@@ -720,6 +753,9 @@ function M.new(adapter, opts)
     end
     if self.adapter and type(self.adapter.unregister_addon_bridges) == "function" then
       pcall(self.adapter.unregister_addon_bridges, self.adapter)
+    end
+    if self.encounter_intel and type(self.encounter_intel.reset) == "function" then
+      pcall(self.encounter_intel.reset, self.encounter_intel)
     end
     if self.encounter_state and type(self.encounter_state.reset) == "function" then
       pcall(self.encounter_state.reset, self.encounter_state)

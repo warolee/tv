@@ -1141,6 +1141,9 @@ local function make_pooled_diag()
     mastery_gust_value = {},
     mana_tea_efficiency = {},
     dispel_candidates = {},
+    protection_targets = {},
+    encounter_plan = {},
+    pre_ramp_window = false,
     warnings = {},
   }
 end
@@ -1721,6 +1724,51 @@ local function analyze_impl(ctx, pool)
   mte.recommend_drink = recommend_drink
   mte.mana_pct = mana_pct
 
+  -- v0.3.0 shared encounter intelligence & protection tracking
+  local enc_tbl = (type(ctx) == "table" and type(ctx.encounter) == "table") and ctx.encounter or nil
+  local enc_plan = (pool ~= nil and pool.encounter_plan) or {}
+  for pi = #enc_plan, 1, -1 do enc_plan[pi] = nil end
+  local pre_ramp_window = false
+  if enc_tbl ~= nil then
+    if enc_tbl.pre_ramp_active == true then
+      pre_ramp_window = true
+    end
+    local src_plan = enc_tbl.cooldown_plan
+    if type(src_plan) == "table" then
+      for pi = 1, #src_plan do
+        enc_plan[pi] = src_plan[pi]
+        if type(src_plan[pi]) == "table" and src_plan[pi].status == "pre_ramp" then
+          pre_ramp_window = true
+        end
+      end
+    end
+    if enc_tbl.next_periodic_damage ~= nil and type(enc_tbl.next_periodic_damage.eta_sec) == "number" and enc_tbl.next_periodic_damage.eta_sec <= 6.0 then
+      pre_ramp_window = true
+    end
+  end
+  d.encounter_plan = enc_plan
+  d.pre_ramp_window = pre_ramp_window
+
+  local prot_tgts = (pool ~= nil and pool.protection_targets) or {}
+  for pi = #prot_tgts, 1, -1 do prot_tgts[pi] = nil end
+  local roster_members = (type(ctx) == "table" and type(ctx.roster) == "table" and type(ctx.roster.members) == "table")
+    and ctx.roster.members or nil
+  if roster_members ~= nil then
+    local p_n = 0
+    for mi = 1, #roster_members do
+      local m = roster_members[mi]
+      if type(m) == "table" and type(m.external_absorbs) == "table" and #m.external_absorbs > 0 then
+        p_n = p_n + 1
+        prot_tgts[p_n] = {
+          name = m.name,
+          key = m.key,
+          count = #m.external_absorbs,
+        }
+      end
+    end
+  end
+  d.protection_targets = prot_tgts
+
   d.void_cocoon = void_cocoon
   d.warnings = warnings
   d.talents = det
@@ -1734,6 +1782,118 @@ end
 M.analyze = analyze_public_fn
 
 local _EMPTY_WARNINGS = {}
+local _MW_CHANNEL_RULES = {
+  [115175] = { name = "Soothing Mist", protected = false, allow_instant = true },
+  [443028] = { name = "Celestial Conduit", protected = true, allow_instant = false },
+  [115294] = { name = "Mana Tea", protected = false, allow_instant = false },
+}
+local _MW_PROTECTED_CHANNELS = {
+  [443028] = true, -- Celestial Conduit
+}
+
+local function build_exec_meta(diag, action_id, spell_id, category)
+  local cast_type = "target"
+  local off_gcd = false
+  local is_channel = false
+  local protected_channel = false
+  local emergency_cancellable = true
+  local cast_while_moving = true
+  local range_yd = 40.0
+  local mana_cost_pct = 0.0
+  local emergency = (category == "emergency" or category == "raid_cd")
+  local allows_instant_during_channel = false
+  local cast_sec = 0.0
+  local channel_sec = 0.0
+  local free_proc = false
+
+  if action_id == "life_cocoon" then
+    off_gcd = false
+    mana_cost_pct = 2.4
+  elseif action_id == "revival" or action_id == "restoral" then
+    cast_type = "self"
+    mana_cost_pct = 4.374
+  elseif action_id == "detox" then
+    mana_cost_pct = 2.6
+  elseif action_id == "thunder_focus_tea" then
+    cast_type = "self"
+    off_gcd = true
+  elseif action_id == "invoke_yulon" or action_id == "invoke_chiji" then
+    cast_type = "self"
+    mana_cost_pct = 5.0
+  elseif action_id == "celestial_conduit" then
+    cast_type = "self"
+    is_channel = true
+    protected_channel = true
+    emergency_cancellable = false
+    channel_sec = 4.0
+    cast_while_moving = true
+  elseif action_id == "sheiluns_gift" then
+    cast_while_moving = false
+    cast_sec = 2.0
+    mana_cost_pct = 2.5
+  elseif action_id == "enveloping_mist" then
+    local em = diag.enveloping_mist_state
+    local instant = (em and (em.tft_instant_ready == true or em.chiji_instant_ready == true)) == true
+    cast_while_moving = instant
+    allows_instant_during_channel = instant
+    cast_sec = instant and 0.0 or ((em and em.spiritfont_ready) and 1.0 or 2.0)
+    mana_cost_pct = 4.8
+  elseif action_id == "vivify" then
+    local viv = diag.vivify_cleave_value
+    local instant = (viv and viv.vivacious_ready == true) == true
+    cast_while_moving = instant
+    allows_instant_during_channel = instant
+    cast_sec = instant and 0.0 or 1.5
+    mana_cost_pct = 3.0
+  elseif action_id == "renewing_mist" then
+    mana_cost_pct = 1.8
+  elseif action_id == "mana_tea" then
+    cast_type = "self"
+    is_channel = true
+    cast_while_moving = true
+    channel_sec = (diag.mana_tea_efficiency and diag.mana_tea_efficiency.channel_sec) or 2.0
+  elseif action_id == "rushing_wind_kick_mid2_proc" or action_id == "rising_sun_kick_mid2_proc" then
+    cast_type = "enemy"
+    free_proc = true
+    range_yd = (action_id == "rushing_wind_kick_mid2_proc") and 15.0 or 5.0
+  elseif action_id == "jadefire_stomp" then
+    cast_type = "self"
+    range_yd = 15.0
+    mana_cost_pct = 4.0
+  elseif action_id == "rushing_wind_kick" then
+    cast_type = "enemy"
+    range_yd = 15.0
+    mana_cost_pct = 2.0
+  elseif action_id == "spinning_crane_kick" then
+    cast_type = "enemy"
+    is_channel = true
+    range_yd = 8.0
+    channel_sec = 1.5
+  elseif action_id == "rising_sun_kick" or action_id == "blackout_kick" or action_id == "tiger_palm" then
+    cast_type = "enemy"
+    range_yd = 5.0
+  elseif spell_id == 0 then
+    cast_type = "self"
+  end
+
+  return {
+    cast_type = cast_type,
+    off_gcd = off_gcd,
+    is_channel = is_channel,
+    protected_channel = protected_channel,
+    emergency_cancellable = emergency_cancellable,
+    cast_while_moving = cast_while_moving,
+    range_yd = range_yd,
+    mana_cost_pct = mana_cost_pct,
+    free_proc = free_proc,
+    emergency = emergency,
+    allows_instant_during_channel = allows_instant_during_channel,
+    cast_sec = cast_sec,
+    channel_sec = channel_sec,
+    channel_spell_rules = _MW_CHANNEL_RULES,
+    protected_channel_ids = _MW_PROTECTED_CHANNELS,
+  }
+end
 
 local function make_rec(diag, rejected, action_id, spell_id, category, priority_tier, target_member, reason_code, reason, confidence)
   local target_obj = nil
@@ -1759,6 +1919,8 @@ local function make_rec(diag, rejected, action_id, spell_id, category, priority_
     dispel_count = #diag.dispel_candidates,
     mid2_4pc_proc_active = diag.fistweaving.mid2_4pc_proc_active,
     void_cocoon_active = diag.void_cocoon.active,
+    pre_ramp_window = diag.pre_ramp_window == true,
+    protection_count = type(diag.protection_targets) == "table" and #diag.protection_targets or 0,
     essence_font_applicable = false,
   }
   local out_warnings = _EMPTY_WARNINGS
@@ -1785,6 +1947,7 @@ local function make_rec(diag, rejected, action_id, spell_id, category, priority_
     season_mode = diag.season_mode,
     season3_active = diag.season3_active,
     warnings = out_warnings,
+    execution_meta = build_exec_meta(diag, action_id, spell_id, category),
   }
 end
 

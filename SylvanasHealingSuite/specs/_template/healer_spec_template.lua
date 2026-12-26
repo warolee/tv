@@ -137,6 +137,20 @@ function M.recommend(_ctx)
     confidence = 0.0,
     manual_control = true,
     alternatives_rejected = {},
+    -- Optional v0.3.0 execution metadata consumed by execution/execution_engine.lua
+    execution_meta = {
+      cast_type = "target",
+      off_gcd = false,
+      is_channel = false,
+      protected_channel = false,
+      emergency_cancellable = true,
+      cast_while_moving = true,
+      range_yd = 40.0,
+      mana_cost_pct = 0.0,
+      emergency = false,
+      allows_instant_during_channel = false,
+      channel_spell_rules = {},
+    },
   }
 end
 

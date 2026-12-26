@@ -61,6 +61,10 @@ local KW_RAID_DAMAGE = {
   "blast", "wave", "beam", "bomb", "infest", "blizzard",
   "全团", "冲击波", "新星", "震荡", "爆炸", "咆哮", "风暴",
 }
+local KW_PERIODIC_DAMAGE = {
+  "rot", "bleed", "burn", "periodic", "ticking", "festering", "choking", "searing", "plague",
+  "持续", "掉血", "周期", "流血",
+}
 local KW_MOVEMENT = {
   "move", "spread", "stack", "soak", "dodge", "run", "swirl", "frontal",
   "knock", "push", "pull", "charge", "leap", "meteor", "drop",
@@ -88,6 +92,9 @@ function M.classify_text(text)
   end
   if contains_any(low, KW_RAID_DAMAGE) then
     return "raid_damage", "high"
+  end
+  if contains_any(low, KW_PERIODIC_DAMAGE) then
+    return "periodic_damage", "high"
   end
   if contains_any(low, KW_DISPEL) then
     return "dispel", "medium"
@@ -229,6 +236,7 @@ local function empty_state()
     damage_timeline = {},
     recent_messages = {},
     next_raid_damage = nil,
+    next_periodic_damage = nil,
     next_tank_buster = nil,
     next_dispel_event = nil,
     next_heal_absorb = nil,
@@ -247,6 +255,8 @@ function M.new(adapter)
     _timers = {},
     _timer_count = 0,
     _exboss_seen = {},
+    _timer_snap_pool = {},
+    _cast_entry_pool = {},
     _messages = Util.new_ring_buffer(MAX_MESSAGES),
     _messages_dirty = false,
     _spell_name_cache = {},
@@ -546,6 +556,7 @@ function M.new(adapter)
     st.boss_npc_id = 0
     st.boss_hp_pct = nil
     st.next_raid_damage = nil
+    st.next_periodic_damage = nil
     st.next_tank_buster = nil
     st.next_dispel_event = nil
     st.next_heal_absorb = nil
@@ -751,19 +762,22 @@ function M.new(adapter)
           eta = t.bar_duration
         end
         t_idx = t_idx + 1
-        local snap = {
-          key = t.key,
-          id = t.id,
-          spell_id = t.spell_id,
-          name = t.name,
-          category = t.category,
-          eta_sec = eta,
-          duration = t.duration,
-          severity = t.severity,
-          confidence = t.confidence,
-          source = t.source,
-          exboss_source = t.exboss_source,
-        }
+        local snap = self._timer_snap_pool[t_idx]
+        if snap == nil then
+          snap = {}
+          self._timer_snap_pool[t_idx] = snap
+        end
+        snap.key = t.key
+        snap.id = t.id
+        snap.spell_id = t.spell_id
+        snap.name = t.name
+        snap.category = t.category
+        snap.eta_sec = eta
+        snap.duration = t.duration
+        snap.severity = t.severity
+        snap.confidence = t.confidence
+        snap.source = t.source
+        snap.exboss_source = t.exboss_source
         st.timers[t_idx] = snap
         tl_idx = tl_idx + 1
         st.damage_timeline[tl_idx] = snap
@@ -842,22 +856,25 @@ function M.new(adapter)
               end
               local cat, sev = classify_with_def(sid, sname)
               local src = (is_boss == true) and "boss_cast" or "enemy_cast"
-              local cast_entry = {
-                name = sname,
-                spell_id = sid,
-                category = cat,
-                eta_sec = eta,
-                duration = dur,
-                severity = (is_boss == true and sev == "low") and "medium" or sev,
-                confidence = (is_boss == true) and 0.95 or 0.85,
-                source = src,
-                unit_name = (type(uname) == "string") and uname or "",
-                npc_id = Util.safe_num(npc_id, 0),
-                is_boss = (is_boss == true),
-                is_channel = (channeling == true),
-                interruptable = (interruptable == true),
-              }
               c_idx = c_idx + 1
+              local cast_entry = self._cast_entry_pool[c_idx]
+              if cast_entry == nil then
+                cast_entry = {}
+                self._cast_entry_pool[c_idx] = cast_entry
+              end
+              cast_entry.name = sname
+              cast_entry.spell_id = sid
+              cast_entry.category = cat
+              cast_entry.eta_sec = eta
+              cast_entry.duration = dur
+              cast_entry.severity = (is_boss == true and sev == "low") and "medium" or sev
+              cast_entry.confidence = (is_boss == true) and 0.95 or 0.85
+              cast_entry.source = src
+              cast_entry.unit_name = (type(uname) == "string") and uname or ""
+              cast_entry.npc_id = Util.safe_num(npc_id, 0)
+              cast_entry.is_boss = (is_boss == true)
+              cast_entry.is_channel = (channeling == true)
+              cast_entry.interruptable = (interruptable == true)
               st.active_casts[c_idx] = cast_entry
               tl_idx = tl_idx + 1
               st.damage_timeline[tl_idx] = cast_entry
@@ -921,11 +938,14 @@ function M.new(adapter)
     end
 
     -- Identify next key events (nil when none exist; never fabricated)
-    local next_raid, next_tb, next_disp, next_abs, next_crit = nil, nil, nil, nil, nil
+    local next_raid, next_per, next_tb, next_disp, next_abs, next_crit = nil, nil, nil, nil, nil, nil
     for i = 1, tl_idx do
       local ev = st.damage_timeline[i]
       if next_raid == nil and ev.category == "raid_damage" then
         next_raid = ev
+      end
+      if next_per == nil and ev.category == "periodic_damage" then
+        next_per = ev
       end
       if next_tb == nil and ev.category == "tank_buster" then
         next_tb = ev
@@ -949,6 +969,7 @@ function M.new(adapter)
       self._messages_dirty = false
     end
     st.next_raid_damage = next_raid
+    st.next_periodic_damage = next_per
     st.next_tank_buster = next_tb
     st.next_dispel_event = next_disp
     st.next_heal_absorb = next_abs
