@@ -40,7 +40,8 @@ end
 
 if core and core.register_on_render_callback then
   pcall(core.register_on_render_callback, function()
-    pcall(runtime.tick_draw, runtime, false)
+    -- Project Sylvanas graphics are immediate-mode per frame; skipping <drawIntervalMs causes 30Hz flicker.
+    pcall(runtime.tick_draw, runtime, true)
     if HUD and HUD.render then
       pcall(HUD.render, runtime, runtime.config)
     end

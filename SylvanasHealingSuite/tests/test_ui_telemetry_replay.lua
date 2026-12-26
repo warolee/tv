@@ -317,6 +317,15 @@ function M.run()
         "Both main.lua:45 and ui/astro_ui.lua:862 register HUD.render via register_on_render_callback, double-drawing HUD every frame")
     end)
 
+    T.it("ui: main.lua passes force=true to tick_draw in register_on_render_callback so immediate-mode frames never flicker", function()
+      local main_f = io.open("main.lua", "r")
+      local main_src = main_f:read("*a"); main_f:close()
+      T.assert_true(string.find(main_src, "tick_draw, runtime, true", 1, true) ~= nil,
+        "main.lua must render every immediate-mode GPU frame without interval skipping")
+      T.assert_true(string.find(main_src, "tick_draw, runtime, false", 1, true) == nil,
+        "main.lua must not pass force=false in register_on_render_callback (causes 30Hz strobe flicker)")
+    end)
+
     -- Telemetry (10-15)
     T.it("telemetry: zero-alloc skip when disabled and obeys sampleEveryTicks", function()
       local cfg = Config.default_config()
